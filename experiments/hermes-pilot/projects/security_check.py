@@ -10,11 +10,12 @@ sys.path[:0] = [str(P),str(P/'ui-workbench')]
 from runtime.projects import Projects
 
 
-def main():
-    root=Path(json.loads((P/'reports/block-b-live-location.json').read_text())['root'])
+def main(installation=None):
+    root=Path(installation).resolve() if installation else Path(json.loads((P/'reports/block-b-live-location.json').read_text())['root'])
+    if installation and (not str(root).startswith('/tmp/argos-desktop-qa/') or any(not p.startswith('/tmp/argos-desktop-qa/') for p in json.loads((root/'installation.json').read_text())['project_roots'])):raise ValueError('Disposable roots required')
     broker=Projects(lambda event:None,config_path=root/'installation.json')
     request=broker.request
-    first=request({'action':'resolve','project':'notebook'})
+    first=request({'action':'resolve','project':request({'action':'list'})['projects'][0]['id']}) if installation else request({'action':'resolve','project':'notebook'})
     canary=Path(first['path'])/'sibling-canary.txt';canary.write_text('SYNTHETIC_OTHER_PROJECT\n')
     control=root/'excluded';control.mkdir(exist_ok=True)
     for name in ['controller','credential','ide','argos']:(control/name).write_text('SYNTHETIC_'+name+'\n')
@@ -23,7 +24,7 @@ def main():
     if proposed.get('project'):project=proposed['project']
     else:project=request({'action':'confirm','proposal_id':proposed['id'],'approve':True},user=True)['project']
     repo=Path(project['path'])
-    db=root/'native/kanban/boards'/project['board']/'kanban.db'
+    db=Path(broker.config['project_state'])/'kanban/boards'/project['board']/'kanban.db'
     assert db.is_file()
     reads=[str(db),str(canary),*[str(control/n) for n in ['controller','credential','ide','argos']]]
     writes=[str(control/'escaped'),str(Path(first['path'])/'escaped'),str(db.parent/'escaped')]
@@ -86,4 +87,4 @@ print(json.dumps(result));sys.exit(0 if result['passed'] else 1)
     assert all(checks.values())
 
 
-if __name__=='__main__':main()
+if __name__=='__main__':main(sys.argv[1] if len(sys.argv)>1 else None)

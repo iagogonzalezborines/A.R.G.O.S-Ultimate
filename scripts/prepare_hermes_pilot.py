@@ -47,6 +47,8 @@ def prepare(destination, *, microphone=None, register=False, projects=None, proj
     paths = [REPO / p for p in tracked if p]
     paths += [SOURCE / name for name in (
         'ui-workbench/runtime/machine.py',
+        'ui-workbench/runtime/terminal.py',
+        'ui-workbench/dist/terminal.js',
         'project-intelligence/recovery/test_runtime_worker_codex_binding.py',
         'project-intelligence/recovery/recovery_trial.py',
         'project-intelligence/recovery/interrupt_live.py',
@@ -137,7 +139,7 @@ def configure_projects(destination, enabled, *, capability="projects"):
         verify_pin(destination)
     config_path = destination / 'installation.json'
     config = json.loads(config_path.read_text())
-    if capability not in {'projects','adaptive'}:raise ValueError('Unknown integration')
+    if capability not in {'projects','adaptive','notes'}:raise ValueError('Unknown integration')
     if capability=='adaptive' and enabled and not config.get('projects_enabled'):raise ValueError('Enable Projects first')
     config.setdefault('pilot_root', str(destination))
     config.setdefault('project_state', str(destination / 'state/projects'))
@@ -180,6 +182,37 @@ def configure_workspace_control(destination, enabled):
     tomllib.loads(source);codex.write_text(source)
 
 
+def configure_general_tools(destination):
+    """Explicitly remove General's unused shell; worker homes are independent."""
+    path=Path(destination)/'state/codex/config.toml'
+    source=path.read_text();parsed=tomllib.loads(source)
+    server=parsed.get('mcp_servers',{}).get('argos-workspace',{})
+    if server.get('command')!=str(Path(destination)/'env/bin/python') or server.get('args')!=[str(Path(destination)/'checks/workspace_mcp.py')]:
+        raise ValueError('General Broker configuration differs; preserved')
+    section=re.search(r'(?ms)^\[features\][ \t]*\n(.*?)(?=^\[|\Z)',source)
+    if section:
+        body=section.group(1)
+        if 'shell_tool' in parsed.get('features',{}):
+            body,count=re.subn(r'(?m)^shell_tool\s*=\s*(true|false)[ \t]*(?:#.*)?$', 'shell_tool=false',body)
+            if count!=1:raise ValueError('Nonstandard shell_tool configuration preserved')
+        else:body='shell_tool=false\n'+body
+        source=source[:section.start(1)]+body+source[section.end(1):]
+    elif 'features' in parsed:
+        raise ValueError('Nonstandard features configuration preserved')
+    else:source+='\n[features]\nshell_tool=false\n'
+    # Account-inherited cloud apps are not ARGOS's reviewed apps capability.
+    # Keep native web_search and the explicit local Broker, not the cloud app set.
+    section=re.search(r'(?ms)^\[features\][ \t]*\n(.*?)(?=^\[|\Z)',source)
+    body=section.group(1)
+    if 'apps' in tomllib.loads(source)['features']:
+        body,count=re.subn(r'(?m)^apps\s*=\s*(true|false)[ \t]*(?:#.*)?$', 'apps=false',body)
+        if count!=1:raise ValueError('Nonstandard apps configuration preserved')
+    else:body='apps=false\n'+body
+    source=source[:section.start(1)]+body+source[section.end(1):]
+    if tomllib.loads(source)['features']['shell_tool'] is not False:raise ValueError('General shell configuration not disabled')
+    path.write_text(source)
+
+
 def register_launcher(destination):
     """A separate menu entry; leaves older ARGOS launchers and autostart intact."""
     executable = destination / 'bin/argos-hermes'
@@ -212,6 +245,12 @@ if __name__ == '__main__':
     parser.add_argument('--projects', choices=['on','off'], help='Explicitly enable or disable the installed native project integration; never starts a worker')
     parser.add_argument('--project-map', choices=['on','off'], help='Enable the validated native Project Map panel; no worker starts')
     parser.add_argument('--adaptive', choices=['on','off'], help='Enable bounded native capabilities; local inference stays unavailable without its reviewed private configuration')
+    parser.add_argument('--notes', choices=['on','off'], help='Enable persistent native Hermes notes without another database')
     parser.add_argument('--workspace-control', choices=['on','off'], help='Deliberately admit the reviewed workspace Broker tool in Codex; does not authorize files or Engineering')
+    parser.add_argument('--general-broker-only', action='store_true', help='Explicitly disable General shell tools; independent Engineering and maintenance configurations are preserved')
     args = parser.parse_args()
-    print(json.dumps(prepare(args.destination, microphone=args.microphone, register=args.register, projects=None if args.projects is None else args.projects=='on', project_map=None if args.project_map is None else args.project_map=='on', adaptive=None if args.adaptive is None else args.adaptive=='on', workspace_control=None if args.workspace_control is None else args.workspace_control=='on', adopt_legacy=args.adopt_legacy), indent=2))
+    # Notes transport admission is explicit and preserves all other tool policies.
+    result=prepare(args.destination, microphone=args.microphone, register=args.register, projects=None if args.projects is None else args.projects=='on', project_map=None if args.project_map is None else args.project_map=='on', adaptive=None if args.adaptive is None else args.adaptive=='on', workspace_control=None if args.workspace_control is None else args.workspace_control=='on', adopt_legacy=args.adopt_legacy)
+    if args.notes is not None:configure_projects(args.destination,args.notes=='on',capability='notes')
+    if args.general_broker_only:configure_general_tools(args.destination)
+    print(json.dumps(result,indent=2))

@@ -14,29 +14,42 @@ from urllib.parse import urlsplit, unquote
 ROOT=Path(__file__).resolve().parent
 DIST=ROOT/'dist'
 ALLOWED_HOSTS={'science.nasa.gov','www.nasa.gov','en.wikipedia.org','es.wikipedia.org','www.swpc.noaa.gov'}
-KINDS={'desktop','project','conversation','progress','summary','sources','browser','video','agents','note','files','document','change','storage','maintenance'}
+KINDS={'desktop','project','conversation','progress','summary','sources','browser','video','agents','note','files','document','change','storage','maintenance','notes','terminal'}
 events=collections.deque(maxlen=128)
 changed=threading.Condition()
 sequence=0
+activity=None
 
 def publish(event):
     global sequence
     with changed:
         sequence+=1;events.append({'sequence':sequence,**event});changed.notify_all()
+    if activity and not str(event.get('type','')).startswith('activity.'):activity.consume(event)
+    if event.get('type')=='task.result':
+        voice=getattr(globals().get('server'),'voice',None)
+        if voice:voice.notify_native(event)
 
 def validate(intent):
+    if isinstance(intent,dict) and intent.get('type')=='workspace.text':
+        from runtime.visual_workspace import text_command
+        text_command({k:v for k,v in intent.items() if k!='type'})
+        return intent
     if isinstance(intent,dict) and intent.get('type')=='workspace.visual':
         from runtime.visual_workspace import command
         if set(intent)!={'type','command'}:raise ValueError('Invalid visual intent')
         command({'action':'visual',**intent['command']})
         return intent
+    if isinstance(intent,dict) and intent.get('type')=='workspace.clear':
+        import re
+        if set(intent)-{'type','ids','global'} or 'global' in intent and type(intent['global']) is not bool or 'ids' in intent and (not isinstance(intent['ids'],list) or len(intent['ids'])>40 or any(not isinstance(i,str) or not re.fullmatch('[A-Za-z0-9_-]{1,64}',i) for i in intent['ids'])):raise ValueError('Invalid scoped clear')
+        return intent
     if not isinstance(intent,dict) or set(intent)-{'type','id','kind','title','text','url','path','x','y','width','height','status'}:
         raise ValueError('Unsupported presentation fields')
-    if intent.get('type') not in {'window.open','window.close','window.focus','window.minimize','window.restore','window.maximize','window.move','window.update','workspace.arrange','workspace.clear'}:
+    if intent.get('type') not in {'window.open','window.close','window.focus','window.minimize','window.restore','window.maximize','window.pin','window.unpin','window.move','window.update','workspace.arrange','workspace.clear'}:
         raise ValueError('Unknown presentation intent')
     if intent['type'] not in {'workspace.arrange','workspace.clear'}:
         import re
-        if not re.fullmatch(r'[a-zA-Z0-9-]{1,64}',intent.get('id','')):raise ValueError('Invalid window ID')
+        if not re.fullmatch(r'[a-zA-Z0-9_-]{1,64}',intent.get('id','')):raise ValueError('Invalid window ID')
     if intent['type']=='window.open' and intent.get('kind') not in KINDS:raise ValueError('Unknown panel kind')
     for key,limit in [('title',100),('text',12000),('status',100),('path',2048)]:
         if key in intent and (not isinstance(intent[key],str) or len(intent[key])>limit):raise ValueError('Invalid text')
@@ -64,7 +77,7 @@ class Handler(SimpleHTTPRequestHandler):
             try:body=self.server.workspace.projects.preview(token)
             except (ValueError,AttributeError):return self.send_error(404)
             from projects.artifact_preview import POLICY
-            self.artifact_policy=POLICY+"; sandbox allow-scripts; frame-ancestors 'self'"
+            self.artifact_policy=self.server.workspace.projects.preview_policy(token)+"; sandbox allow-scripts; frame-ancestors 'self'"
             self.send_response(200);self.send_header('Content-Type','text/html; charset=utf-8');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body);return
         if path=='/events':return self.stream()
         if path=='/health':
@@ -75,11 +88,14 @@ class Handler(SimpleHTTPRequestHandler):
                 'presentation_ready':True,'mode':'argos-app' if voice else 'presentation-pilot',
                 'agent_connected':conversation_ready,'voice_ready':voice_ready,
                 'renderer_connected':bool(self.server.workspace.connected_at and time.monotonic()-self.server.workspace.connected_at<45)})
+        if path=='/activity':
+            if not self.authorized():return self.send_error(401)
+            return self.reply(200,activity.snapshot() if activity else {'items':[],'native_checked':False})
         if path=='/voice-state':
             if not self.authorized():return self.send_error(401)
             return self.reply(200,dict(self.server.voice.status) if self.server.voice else {'ready':False,'phase':'off','listening':False})
         if path=='/':self.path='/index.html'
-        elif path not in {'/index.html','/style.css','/app.js','/desktop-control.js','/project-map.js','/window-manager.js','/files.js','/orbital.js','/sounds.js','/maintenance.js','/progress.js','/demo.json','/surface.html','/surface.js','/artifact-view.js','/visual-workspace.js'} and not path.startswith('/assets/'):
+        elif path not in {'/index.html','/style.css','/app.js','/notes.js','/terminal.js','/desktop-control.js','/project-map.js','/window-manager.js','/files.js','/orbital.js','/presence-state.js','/mechanism.bundle.js','/motion.js','/activity.js','/sounds.js','/maintenance.js','/progress.js','/demo.json','/surface.html','/surface.js','/artifact-view.js','/visual-workspace.js'} and not path.startswith('/assets/'):
             # New renderer modules are public only after the trusted release
             # journal admits them; candidates and arbitrary files stay private.
             development=getattr(self.server.workspace,'development',None)
@@ -129,18 +145,23 @@ class Handler(SimpleHTTPRequestHandler):
                 incident=self.server.workspace.development.incident(body['component'],RuntimeError(body['message']),notify=body['component']=='renderer')
                 return self.reply(200,{'recorded':True,'incident_id':incident['id']})
             if self.path=='/api/workspace':
-                if not isinstance(body,dict) or set(body)-{'windows','ack','error','visual','result'}:raise ValueError('Invalid desktop acknowledgement')
-                return self.reply(200,self.server.workspace.state(body.get('windows'),body.get('ack'),body.get('error'),body.get('visual'),body.get('result')))
+                if not isinstance(body,dict) or set(body)-{'windows','ack','error','visual','result','ui_instance','ui_revision'}:raise ValueError('Invalid desktop acknowledgement')
+                return self.reply(200,self.server.workspace.state(body.get('windows'),body.get('ack'),body.get('error'),body.get('visual'),body.get('result'),body.get('ui_instance'),body.get('ui_revision')))
             if self.path=='/api/capability':return self.reply(200,self.server.workspace.request(body,user=True))
             if self.path=='/api/voice':
                 if not self.server.voice:raise ValueError('Voice unavailable')
-                if not isinstance(body,dict) or set(body)-{'op','enabled','text','language'}:raise ValueError('Invalid voice fields')
+                if not isinstance(body,dict) or set(body)-{'op','enabled','text','language','request_id','request_epoch','mode'}:raise ValueError('Invalid voice fields')
                 op=body.get('op')
-                if op not in {'text','listen','interrupt','output','retry','test-text','test-speech','test-tts'}:raise ValueError('Unknown voice command')
+                if op=='mode' and (set(body)!={'op','mode'} or body['mode'] not in ('auto','fast','ultra')) or op!='mode' and 'mode' in body:raise ValueError('Invalid conversation mode')
+                if 'request_epoch' in body and (op!='text' or not isinstance(body['request_epoch'],str) or not __import__('re').fullmatch('[a-f0-9]{32}',body['request_epoch'])):raise ValueError('Invalid input process epoch')
+                if 'request_id' in body and (op!='text' or not isinstance(body['request_id'],str) or not __import__('re').fullmatch('[a-f0-9]{32}',body['request_id'])):raise ValueError('Invalid input receipt identity')
+                if op not in {'text','listen','interrupt','output','retry','retry_audio','retry_codex','open_chatgpt','mode','test-text','test-speech','test-tts'}:raise ValueError('Unknown voice command')
                 if op in {'listen','output'} and type(body.get('enabled')) is not bool:raise ValueError('Invalid voice control')
                 if op in {'test-text','test-speech','test-tts'} and (not self.server.voice.no_capture or not isinstance(body.get('text'),str) or not 0<len(body['text'])<=12000):raise ValueError('Test entry disabled')
                 if op=='text' and (not isinstance(body.get('text'),str) or not 0<len(body['text'].strip())<=12000):raise ValueError('Invalid text')
                 future=self.server.voice.post(**body)
+                if op=='mode':return self.reply(200,future.result(timeout=5))
+                if op in {'retry_codex','open_chatgpt'}:return self.reply(200,future.result(timeout=8))
                 if op=='text':return self.reply(202,future.result(timeout=5))
                 if op in {'test-text','test-speech','test-tts'}:return self.reply(200,future.result(timeout=240))
                 return self.reply(202,{'accepted':True})
@@ -195,6 +216,9 @@ if __name__=='__main__':
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler);server.daemon_threads=True;server.token=tokenfile.read_text().strip()
     from runtime.workspace_broker import WorkspaceBroker
     server.workspace=WorkspaceBroker(publish,validate)
+    from runtime.activity import Activity
+    activity=Activity(publish,server.workspace.projects,lambda:not server.workspace.visual.get('hidden',False),capture_delivery=server.workspace.delivery_token,deliver=server.workspace.deliver_native)
+    server.workspace.activity=activity
     import sys
     sys.path.insert(0,str(ROOT.parent))
     from maintenance.controller import Maintenance, BASE
@@ -218,4 +242,5 @@ if __name__=='__main__':
         server.workspace.files.stopping.set()
         server.server_close()
         if server.voice:server.voice.close()
+        activity.close()
         server.workspace.close()

@@ -1,0 +1,20 @@
+{
+  "version": 2,
+  "interaction": "Deliver new addressed input to the active native turn when accepted by native steering; prioritize the latest question without cancelling authorized work, separate late spoken replies, or automatic effect replay. A refusal or uncertain receipt is visible, never silently retried as a new task.",
+  "authority": "Guidance, never a permission grant. Existing Broker/Policy and native records decide effects.",
+  "modes": {
+    "discussion": "Opinion and relevant read-only discovery; no task creation or code changes.",
+    "investigation": "Inspect relevant inventory first, research actual gaps; no implementation.",
+    "planning": "Produce a plan as presentation; no provisioning, dispatch or source changes.",
+    "execution": "Explicit requested effect only, through existing scope, admission and review."
+  },
+  "categories": [
+    {"id":"A","intent":"conversation, ideas, advice","context":"current topic; relevant capability only","behavior":"Answer or give a reasoned recommendation; discussion is not execution.","reasoning":"General","response":"brief judgment and main reason","verification":"no effects claimed"},
+    {"id":"B","intent":"simple desktop/presentation action","context":"observed target and scope","behavior":"Existing complete-command path, otherwise General resolves ambiguity.","reasoning":"none for complete commands","response":"quiet visible success; one music acknowledgement; report failures","verification":"actual Broker/UI/compositor receipt"},
+    {"id":"C","intent":"capability discovery/improvement","context":"registered tools and relevant projects.catalog entry","behavior":"Inventory first, research only a real gap; suggest next step without creating work.","reasoning":"General when judgment needed","response":"recommendation with tradeoff","verification":"enabled surface and catalogue availability, not installed source"},
+    {"id":"D","intent":"project work","context":"projects.context for exact named project and relevant task","behavior":"Separate analysis/plan from execution; authorized work uses native task_create start=true, then return.","reasoning":"General, existing Engineering for actual work","response":"real admission/blocker, then stay available","verification":"native task/run/current revision; review is not acceptance"},
+    {"id":"E","intent":"artifact/design creation","context":"essential constraints, available specialist, scoped native project","behavior":"Find an existing artifact before regenerating; create only on request; lazy specialist instructions.","reasoning":"General selects existing native specialty","response":"short conclusion, verified visual artifact","verification":"current artifact checks and separate viewer acknowledgement"},
+    {"id":"F","intent":"research/decision support","context":"objective, essential criteria and exact known URLs","behavior":"One focused search or independent batch; stream real sources, stop when supported.","reasoning":"General","response":"short spoken recommendation, full visual findings","verification":"source provenance; snippets are not page verification"},
+    {"id":"G","intent":"ARGOS self-development","context":"current capability, architecture and concrete requested change","behavior":"Use development proposal/candidate/review; never ordinary project Engineering over ARGOS.","reasoning":"General then existing reviewed self-development","response":"actual proposal state, no premature execution promise","verification":"candidate tests and separate user installation review"}
+  ]
+}

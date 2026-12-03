@@ -57,9 +57,11 @@ def context(name,root=ROOT,check=True):
             with open(filename,'rb') as stream:
                 if hashlib.file_digest(stream,'sha256').hexdigest()!=expected:
                     raise PermissionError('Validated executable changed')
-    return {'id':name,'revision':spec['revision'],'skill':str(root/spec['folder']/spec['skill']),
+    extra=({'qa_entrypoint':str(PILOT/'adaptive/blender_qa.py'),
+            'qa_usage':'Run with Blender --background --factory-startup --disable-autoexec --threads 2 --python-exit-code 1 --python QA_ENTRYPOINT -- --scene ABSOLUTE_BLEND --objects ASSET_MESH_NAMES --profile render (or print for watertight work). Require ARGOS_BLENDER_QA passed=true and unchanged scene hash. System Python cannot import bpy/bmesh. The helper opens the scene explicitly; select actual object names. Use absolute render/export paths. After every source correction regenerate, export and rerun QA. A prior GLB or QA result does not verify a later source patch. Keep source, scene, GLB, preview and bounded QA evidence. Request native review with metadata.artifacts only after checks pass; otherwise call native kanban_block before ending. Do not look for a workspace viewer in the worker: native artifact delivery handles presentation.'} if name=='design.blender' else {})
+    return {'id':name,'revision':spec['revision'],'skill':str(root/spec['folder']/spec['skill']),**extra,
             'instructions':str(root/'ARGOS.md'),'commands':record['commands'],'outputs':spec['outputs'],
-            'boundary':'Use only assigned workspace, no network/install/publishing. Skill setup and global configuration advice is superseded by ARGOS policy. Report artifacts in native review metadata. Never claim mechanical certification.'}
+            'boundary':'Use only assigned workspace, no network/install/publishing. Skill setup and global configuration advice is superseded by ARGOS policy. Run offline integrity/composition checks and report artifacts in native review metadata. Actual workspace viewer rendering is a trusted controller check after handoff, not a reason to start browsers or acquire UI tools in Engineering. Mark that check pending, never claim delivery or mechanical certification.'}
 
 
 def memory_ready(name):

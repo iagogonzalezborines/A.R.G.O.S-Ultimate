@@ -44,8 +44,7 @@ def row(adapter,conn,task,board,fingerprints=None):
             except (OSError,ValueError,PermissionError):fingerprints[task.workspace_path]=None
         result['verification_snapshot_current']=fingerprints[task.workspace_path]==verified[-1]['files']
     if task.status=='blocked' and result['runs']:result['blocked_reason']=result['runs'][-1].get('summary') or result['last_failure']
-    result['state']=('decision' if result['kind']=='decision' and task.status not in {'done','archived'} else
-                     'queued' if task.status in {'todo','ready'} or task.status=='blocked' and not result['runs'] else task.status)
+    result['state']='decision' if result['kind']=='decision' and task.status not in {'done','archived'} else task.status
     if result['kind']=='desktop' and task.status not in {'done','archived'}:
         result['state']='artifacts_delivered' if any(e['kind']=='desktop_exported' for e in result['controller_evidence']) else 'desktop_pending'
     return result
@@ -80,7 +79,8 @@ def request(adapter,args,authorized=False):
                     value,_=file_text(file);content=value.encode()
                 else:
                     from projects.artifact_preview import preview
-                    return {**preview(file),'path':path}
+                    if type(args.get('metadata_only',False)) is not bool:raise ValueError('metadata_only must be boolean')
+                    return {**preview(file,metadata_only=args.get('metadata_only',False)),'path':path}
                 return {'path':path,'text':clean(content.decode('utf-8')),'sha256':hashlib.sha256(content).hexdigest()}
         boards=[project.board_slug]
         if adapter.config.get('adaptive_enabled'):

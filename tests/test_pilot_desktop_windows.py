@@ -1,5 +1,7 @@
 """Authorization, stale state and non-interference boundary tests (no desktop I/O)."""
 import unittest
+from contextlib import ExitStack
+import os
 import test_pilot_desktop as fixture
 m = fixture.m
 import threading
@@ -18,6 +20,143 @@ class WindowAccessTests(unittest.TestCase):
 
     def test_model_cannot_confirm_even_with_valid_proposal_id(self):
         with self.assertRaises(PermissionError):self.desktop.access.confirm('any',True,False)
+
+    def discovery_fixture(self, *, accessibility=True):
+        """Exercise discover/select through the real broker with synthetic window metadata."""
+        d = self.desktop
+        d.available = accessibility
+        d.compositor_available = True
+        d.config['state'] = str(self.path)
+        window = {'pid':42,'title':'Fixture','address':'0x1','class':'editor','stableId':7,'mapped':True,'fullscreen':0}
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(d,'cli',side_effect=lambda *a:[{'pid':42,'title':window['title'],'id':'fixture'}]))
+        stack.enter_context(patch.object(d,'identity',return_value=(os.getuid(),'/fixture/editor','1')))
+        stack.enter_context(patch.object(d.access,'deny_control_plane'))
+        stack.enter_context(patch.object(d.access.hypr,'query',side_effect=lambda command:[dict(window)] if command=='clients' else []))
+        stack.enter_context(patch.object(d.access.grants,'identity',return_value='synthetic-program'))
+        stack.enter_context(patch.object(d.access.grants,'save'))
+        presentations = []
+        d.access.present = presentations.append
+        return d,window,presentations
+
+    def test_accessibility_timeout_preserves_compositor_placement_only(self):
+        d, _, _ = self.discovery_fixture()
+        with patch.object(d, 'cli', side_effect=TimeoutError):
+            result = d.request({'action':'discover'})
+        self.assertTrue(result['accessibility_timed_out'])
+        row = result['windows'][0]
+        self.assertTrue(row['focusable'])
+        self.assertFalse(row['accessible'])
+        with patch.object(d.access.hypr, 'move', return_value=True) as move:
+            receipt = d.request({'action':'move_window','candidate':row['candidate'],'display':'DP-1'})
+            self.assertTrue(receipt['window_verified'])
+            move.assert_called_once()
+        self.assertFalse(d.scopes)
+
+    def test_compositor_only_discovery_and_explicit_modes_require_no_accessibility(self):
+        d, window, presentations = self.discovery_fixture(accessibility=False)
+        with patch.object(d, 'cli', side_effect=AssertionError('accessibility backend is unavailable')):
+            state = d.request({'action':'availability'})
+            self.assertFalse(state['enabled'])
+            self.assertTrue(state['compositor'])
+            self.assertIn('fullscreen_window',state['host_window_operations'])
+            result = d.request({'action':'discover'})
+        self.assertEqual(result['accessibility'],'unavailable')
+        self.assertEqual(d.access.hypr.query.call_count,2)  # One clients snapshot and the monitor roster.
+        candidate = result['windows'][0]['candidate']
+        self.assertFalse(result['windows'][0]['accessible'])
+        self.assertEqual(result['windows'][0]['window_mode'],'normal')
+        with self.assertRaises(PermissionError):d.request({'action':'select','candidate':candidate})
+
+        def dispatch(argv, **kwargs):
+            self.assertEqual(argv[:3], ['/usr/bin/hyprctl', 'dispatch',
+                'hl.dsp.window.fullscreen_state({window="address:0x1",action="set",internal=1,client=1})'])
+            window['fullscreen']=1
+            return m.subprocess.CompletedProcess(argv,0,'ok\n','')
+        request = {'action':'fullscreen_window','candidate':candidate,'mode':'maximized'}
+        with patch.object(m.subprocess,'run',side_effect=dispatch) as command:
+            self.assertEqual(d.request(request)['window_mode'],'maximized')
+            self.assertTrue(d.request(request)['window_verified'])
+            with self.assertRaises(ValueError):d.request({**request,'mode':'toggle'})
+            with self.assertRaises(PermissionError):d.request({**request,'candidate':'unobserved'})
+            command.assert_called_once()
+        self.assertEqual(presentations,[])
+        self.assertEqual(d.scopes,{})
+
+    def test_ui_and_model_can_discover_and_select_same_window_with_one_read_review(self):
+        d,window,presentations = self.discovery_fixture()
+        discover = lambda:d.request({'action':'discover'})['windows'][0]['candidate']
+        token = discover()
+        args = {'action':'select','candidate':token}
+        first = d.request(args)
+        window['at'] = [800,100]
+        self.assertEqual(discover(),token)
+        self.assertEqual(d.request(args)['proposal_id'],first['proposal_id'])
+        self.assertEqual(len(presentations),1)
+        self.assertEqual(d.access.grants.values,{})
+        with patch.object(d,'observe',side_effect=lambda scope:{'scope':scope['id'],'ok':True}):
+            result = d.request(args,user=True)
+            self.assertEqual(result['status'],'applied')
+            self.assertEqual(d.request({'action':'confirm','proposal_id':first['proposal_id'],'approve':True},user=True)['status'],'applied')
+            self.assertEqual(d.request(args)['scope'],result['scope'])
+        self.assertEqual(len(d.access.grants.values),1)
+        self.assertEqual(len(d.scopes),1)
+
+    def test_focus_uses_verified_compositor_window_without_grants_or_accessible_controls(self):
+        d,window,_ = self.discovery_fixture()
+        active = {}
+        def query(command):
+            if command == 'clients': return [dict(window)]
+            if command == 'activewindow': return dict(active)
+            return []
+        def dispatch(argv,**kwargs):
+            self.assertEqual(argv,['/usr/bin/hyprctl','dispatch','hl.dsp.focus({window="address:0x1"})'])
+            active.update(address=window['address'],pid=42)
+            return m.subprocess.CompletedProcess(argv,0,'ok\n','')
+        with patch.object(d,'cli',return_value=[]), patch.object(d.access.hypr,'query',side_effect=query), patch.object(m.subprocess,'run',side_effect=dispatch) as command:
+            choice=d.request({'action':'discover'})['windows'][0]
+            self.assertFalse(choice['accessible'])
+            self.assertTrue(choice['focusable'])
+            args={'action':'focus','candidate':choice['candidate']}
+            self.assertTrue(d.request(args)['focus_confirmed'])
+            self.assertTrue(d.request(args)['focus_confirmed'])
+            self.assertEqual(command.call_count,1)
+            window['title']='Changed'
+            with self.assertRaisesRegex(PermissionError,'changed since selection'): d.request(args)
+            self.assertEqual(command.call_count,1)
+        self.assertEqual(d.access.grants.values,{})
+        self.assertEqual(d.scopes,{})
+
+    def test_focus_unconfirmed_does_not_replay_and_caller_cannot_supply_address(self):
+        d,_,_=self.discovery_fixture()
+        choice=d.request({'action':'discover'})['windows'][0]
+        args={'action':'focus','candidate':choice['candidate']}
+        with patch.object(d.access.hypr,'focus',return_value=False) as focus:
+            self.assertFalse(d.request(args)['ok'])
+            with self.assertRaises(ValueError): d.request({**args,'address':'0x2'})
+            with self.assertRaises(PermissionError): d.request({**args,'candidate':'unobserved'})
+            focus.assert_called_once()
+
+    def test_replacement_and_expiry_invalidate_handles_and_changed_title_cannot_issue_grant(self):
+        d,window,_ = self.discovery_fixture()
+        discover = lambda:d.request({'action':'discover'})['windows'][0]['candidate']
+        token = discover()
+        approval = d.request({'action':'select','candidate':token})['proposal_id']
+        window['title'] = 'Different document'
+        with self.assertRaisesRegex(PermissionError,'changed since selection'):
+            d.request({'action':'confirm','proposal_id':approval,'approve':True},user=True)
+        self.assertEqual(d.access.grants.values,{})
+        next_token = discover()
+        self.assertNotEqual(next_token,token)
+        window['stableId'] = 8
+        third_token = discover()
+        self.assertNotEqual(third_token,next_token)
+        d.access.candidates[third_token]['created'] -= 121
+        self.assertNotEqual(discover(),third_token)
+        for expired in (token,next_token,third_token):
+            with self.assertRaisesRegex(PermissionError,'Refresh window discovery'):
+                d.request({'action':'select','candidate':expired},user=True)
 
     def test_unknown_reference_and_credential_text_never_propose_effect(self):
         d,s,v=self.generic()

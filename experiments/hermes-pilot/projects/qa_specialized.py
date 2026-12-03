@@ -6,6 +6,19 @@ from projects.qa import NativeProjectTests
 
 
 class SpecializedNativeTests(NativeProjectTests):
+    def test_model_presentation_default_and_files_only_choice_survive_restart(self):
+        project = self.create()
+        values = dict(capability='cad.parametric', goal='Create a bracket with the observed L profile and a user-specified 40 mm base.')
+        shown = self.task(project, **values)
+        self.assertTrue(shown['presentation_requested'])
+        self.assertEqual(self.task(project, **values)['id'], shown['id'])
+        saved = self.task(project, title='Save without showing', present=False, **values)
+        self.broker = self.fresh()
+        for task, expected in [(shown, True), (saved, False)]:
+            detail = self.call({'action':'task','project':project['id'],'task_id':task['id']})
+            self.assertIs(detail['presentation_requested'], expected)
+            self.assertIn('40 mm', detail['body'])
+
     def test_specialized_native_snapshot_deduplication_and_restart(self):
         project=self.create();task=self.task(project,capability='diagram.architecture')
         self.assertEqual(task['id'],self.task(project,capability='diagram.architecture')['id'])

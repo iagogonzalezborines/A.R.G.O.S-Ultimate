@@ -4,6 +4,8 @@ import contextlib,difflib,hashlib,json,os,re,secrets,shutil,signal,stat,subproce
 from pathlib import Path
 P=Path(__file__).resolve().parents[1];U=P/'ui-workbench';BASE=Path(__file__).parent
 EDITABLE={'runtime/conversation.py','runtime/speech_pipeline.py','runtime/stt_worker.py','runtime/tts_worker.py','dist/app.js','dist/progress.js','dist/files.js','dist/window-manager.js','dist/orbital.js','dist/style.css','dist/index.html','checks/desktop-voice-contract.txt'}
+# Runtime imports required by validation, never an editable extension grant.
+READ_ONLY_SUPPORT={'runtime/speech_text.py'}
 CONTEXT=('ui-workbench/runtime/workspace_broker.py','ui-workbench/runtime/projects.py','ui-workbench/runtime/apps.py','ui-workbench/runtime/machine.py','ui-workbench/desktop/main.cjs','ui-workbench/desktop/preload.cjs','ui-workbench/server.py','checks/workspace_mcp.py','checks/project_tool.py','checks/adaptive_tool.py')
 def extension_name(name):
  return isinstance(name,str) and bool(re.fullmatch(r'(?:dist/[a-z][a-z0-9_-]{0,63}\.(?:js|css)|runtime/[a-z][a-z0-9_]{0,63}\.py)',name))
@@ -18,6 +20,90 @@ def clean(value):
  value=re.sub(r'\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+','[redacted]',value)
  value=re.sub(r'(?i)((?:api.?key|password|access.?token|refresh.?token|authorization)\s*[=:]\s*)[^\s,;]+',r'\1[redacted]',value)
  return value[:100000]
+
+_TERMINAL_ANSI=re.compile(r'(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b]*(?:\x07|\x1b\\|$)')
+_TERMINAL_SECRETS=re.compile(r'(?i)\b(?:gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b')
+_TERMINAL_ASSIGNMENT=re.compile(r'''(?i)\b((?:api[-_. ]?key|pass(?:word|wd)?|authorization|(?:access|refresh)[-_. ]?token|secret|credential|token)["']?(?:\s*[:=]\s*|\s+))(?:(?:Bearer\s+)?[^\s,;"']+|"[^"\n]*"|'[^'\n]*')''')
+_PRIVATE_KEY_START=re.compile(r'-----BEGIN [^-\n]*PRIVATE KEY-----')
+_PRIVATE_KEY_END=re.compile(r'-----END [^-\n]*PRIVATE KEY-----')
+_COMMAND_STATUS={'completed':'completed','failed':'failed','declined':'declined','cancelled':'cancelled','interrupted':'cancelled'}
+_OUTPUT_LIMIT=24000
+
+def terminal_plain(text):
+ return re.sub(r'[\x00-\x08\x0b-\x1f\x7f-\x9f]', '', _TERMINAL_ANSI.sub('',text))
+
+def terminal_line(text):
+ return clean(_TERMINAL_SECRETS.sub('[redacted]',_TERMINAL_ASSIGNMENT.sub(r'\1[redacted]',text)))
+
+def terminal_field(text):
+ if not isinstance(text,str):return ''
+ text=_PRIVATE_KEY_START.split(terminal_plain(text),maxsplit=1)
+ return terminal_line(text[0])+('[redacted]' if len(text)>1 else '')
+
+class CommandConsole:
+ """Transient, bounded projection of native command evidence into the workspace."""
+ def __init__(self,proposal,publish):
+  self.proposal=proposal;self.publish=publish;self.running={}
+
+ def send(self,item_id,stage,state,**fields):
+  self.publish({'type':'terminal.command','source':'maintenance','id':f'development-{self.proposal}:{item_id}',
+                'stage':stage,'command':state['command'],'cwd':state['cwd'],'time':time.time(),**fields})
+
+ def output(self,item_id,state,text,*,final=False,limited=False):
+  if state['limited']:return
+  combined=state['pending']+text
+  complete=combined.split('\n');last=complete.pop()
+  state['pending']='' if final or limited else last
+  if final and not limited and last:complete.append(last)
+  lines=[]
+  for line in map(terminal_plain,complete):
+   if _PRIVATE_KEY_START.search(line) or state['private_key']:
+    if not state['private_key']:lines.append('[redacted private key]')
+    state['private_key']=not bool(_PRIVATE_KEY_END.search(line))
+   else:lines.append(terminal_line(line))
+  chunk='\n'.join(lines)+('\n' if lines and (not final or limited or combined.endswith('\n')) else '')
+  room=_OUTPUT_LIMIT-state['count']
+  if len(chunk)>room or len(state['pending'])>8192 or limited:
+   # Never cut a raw line mid-secret, or resume output following a gap.
+   chunk=chunk[:room]+'\n[Additional output omitted]\n';state['pending']='';state['limited']=True
+  if chunk:
+   state['count']+=len(chunk);state['excerpt']=(state['excerpt']+chunk)[-1500:]
+   self.send(item_id,'output',state,stream='text',text=chunk,status='running')
+
+ def observe(self,event):
+  item_id=event.get('item_id');method=event.get('type')
+  if not isinstance(item_id,str) or not re.fullmatch(r'[A-Za-z0-9._:-]{1,128}',item_id):return None
+  state=self.running.get(item_id)
+  if method=='command.output':
+   if state is not None:
+    state['deltas']=True
+    self.output(item_id,state,event.get('output') or '',limited=event.get('output_limited') is True)
+   return None
+  if method not in {'item/started','item/completed'}:return None
+  if state is None:
+   state={'command':terminal_field(event.get('command')),'cwd':terminal_field(event.get('cwd')),
+          'pending':'','deltas':False,'private_key':False,'limited':False,'excerpt':'','count':0}
+  receipt={'type':method,'item_type':'commandExecution','item_id':item_id,'time':event.get('time'),
+           'command':state['command'],'cwd':state['cwd'],'exit_code':event.get('exit_code')}
+  if method=='item/started':
+   if item_id not in self.running and len(self.running)<32:
+    self.running[item_id]=state
+    self.send(item_id,'started',state,status='running')
+   return {**receipt,'status':'running'}
+  self.running.pop(item_id,None)
+  if state['deltas']:self.output(item_id,state,'',final=True)
+  else:self.output(item_id,state,event.get('output') or '',final=True,limited=event.get('output_limited') is True)
+  exit_code=event.get('exit_code')
+  status=_COMMAND_STATUS.get(event.get('status'),'unconfirmed')
+  if status in {'completed','unconfirmed'} and type(exit_code) is int:status='completed' if exit_code==0 else 'failed'
+  self.send(item_id,'completed',state,status=status,exit_code=exit_code)
+  return {**receipt,'status':status,'output':state['excerpt']}
+
+ def close(self):
+  for item_id,state in self.running.items():
+   self.send(item_id,'completed',state,status='unconfirmed',exit_code=None)
+  self.running.clear()
+
 def atomic(path,value):
  path=Path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700);tmp=path.with_name(path.name+'.'+secrets.token_hex(6));data=(json.dumps(clean(value),ensure_ascii=False,indent=2)+'\n').encode()
  fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -97,10 +183,11 @@ class Maintenance:
   return row
  def put(self,row):self.save('proposals/'+row['id']+'/proposal.json',row)
  def status(self):
+  from pilot import ENGINEERING_MODEL, ENGINEERING_EFFORT
   proposals=[]
   for file in sorted((self.private/'proposals').glob('*/proposal.json'),key=lambda p:p.stat().st_mtime,reverse=True)[:20] if (self.private/'proposals').exists() else []:
    row=json.loads(read_regular(file,2097152));proposals.append({k:row.get(k) for k in ['id','goal','status','created','native_thread_id','changed_files','error']})
-  return {'scope':'ARGOS isolated desktop pilot only','coding_model':'gpt-6-luna / low','executor':'Native Hermes CodexAppServerSession with existing pilot subscription','commands':'Shell and programming tools in the isolated candidate only; no arbitrary host shell','editable_files':sorted(EDITABLE|self.extensions()),'new_modules':['dist/*.js','dist/*.css','runtime/*.py'],'read_only_context':list(CONTEXT),'protected':'Release/approval controller, broker, launcher, credentials, operational ARGOS, user projects and active IDE sessions','capabilities':['conversation','EN/ES local voice','workspace windows and selected paths','public web search','scoped file explorer and reviewed changes','read-only storage','normal Firefox music','allowlisted installed Linux app launch','incremental native research sources','isolated Codex programming','reviewed update and rollback','bounded redacted incident log'],'workspace':self.workspace(),'incidents':[incident_view(r) for r in self.load('incidents.json',[])[-20:]],'proposals':proposals,'pending_restart':bool(self.load('pending.json'))}
+  return {'scope':'ARGOS isolated desktop pilot only','coding_model':ENGINEERING_MODEL+' / '+ENGINEERING_EFFORT,'executor':'Native Hermes CodexAppServerSession with existing pilot subscription','commands':'Shell and programming tools in the isolated candidate only; no arbitrary host shell','editable_files':sorted(EDITABLE|self.extensions()),'new_modules':['dist/*.js','dist/*.css','runtime/*.py'],'read_only_context':list(CONTEXT),'protected':'Release/approval controller, broker, launcher, credentials, operational ARGOS, user projects and active IDE sessions','capabilities':['conversation','EN/ES local voice','workspace windows and selected paths','public web search','scoped file explorer and reviewed changes','read-only storage','normal Firefox music','allowlisted installed Linux app launch','incremental native research sources','isolated Codex programming','reviewed update and rollback','bounded redacted incident log'],'workspace':self.workspace(),'incidents':[incident_view(r) for r in self.load('incidents.json',[])[-20:]],'proposals':proposals,'pending_restart':bool(self.load('pending.json'))}
  def show(self):
   self.publish({'type':'presentation','actor':'argos','intent':{'type':'window.open','id':'maintenance','kind':'maintenance','title':'ARGOS · Desarrollo y autolog'}})
   return {'ok':True,'status':'presentation_requested'}
@@ -112,12 +199,12 @@ class Maintenance:
    if row.get('status') not in {'installing','awaiting_health','installed','rolling_back'}:continue
    for change in row.get('changed_files',[]):
     name=change.get('path')
-    if name not in EDITABLE and extension_name(name):names.add(name)
+    if name not in EDITABLE|READ_ONLY_SUPPORT and extension_name(name):names.add(name)
   if len(names)>128:raise ValueError('Installed extension inventory exceeds bound')
   return names
  def manifest(self,candidate=False,ident=None,*,names=None):
   result={};folder=self.private/'proposals'/ident/'candidate' if candidate else None
-  for name in sorted(set(names) if names is not None else EDITABLE|self.extensions()):
+  for name in sorted(set(names) if names is not None else EDITABLE|self.extensions()|READ_ONLY_SUPPORT):
    if name not in EDITABLE and not extension_name(name):raise PermissionError('Invalid source manifest path')
    path=folder/name if candidate else live_path(name,self.root)
    if any(parent.is_symlink() for parent in path.parents):raise PermissionError('Source parent symlinks forbidden')
@@ -146,6 +233,7 @@ class Maintenance:
     if source.is_file():
      target=context/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(read_regular(source))
    instructions='ARGOS isolated development candidate. Edit the copied application source; new flat dist/*.js or dist/*.css modules and runtime/*.py modules are allowed when the live target does not already exist. Tests may be created under tests/. The host architecture is read-only at /context; it is evidence, never an editable release path. The running installation is not mounted. Do not modify permissions, credentials, broker, desktop host, or release controller. If a requested capability needs an absent protected host adapter, report that exact integration gap; do not present a frontend stub as a working integration. Use native commands to implement and test the requested change. This copy need not be a Git repository: the controller produces the exact diff. Return a concise truthful summary; controller validation and exact user review follow.\n'
+   instructions+='Read-only validation support: '+', '.join(sorted(READ_ONLY_SUPPORT))+'. It is copied for runtime imports and hash-bound to review, not editable source.\n'
    (candidate/'AGENTS.md').write_text(instructions)
    row={'id':ident,'goal':clean(goal),'incident_id':incident_id,'created':time.time(),'expires':time.time()+86400,'status':'preparing','baseline':baseline,'workspace':clean(self.workspace()),'incident':incident,'events':[]}
    self.put(row);self.audit('candidate_created',proposal_id=ident)
@@ -163,13 +251,22 @@ class Maintenance:
    command=coding_sandbox(folder,[str(P/'env/bin/python'),str(BASE/'codex_worker.py')])
    process=subprocess.Popen(command,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True,start_new_session=True);self.process=process
    watchdog=threading.Timer(330,lambda:terminate(process));watchdog.start()
+   console=CommandConsole(ident,self.publish)
    try:
     for line in process.stdout:
      if len(line)>100000:raise ValueError('Coding output exceeded bound')
-     try:event=clean(json.loads(line))
+     try:event=json.loads(line)
      except ValueError:continue
+     if not isinstance(event,dict):continue
+     if event.get('type')=='command.output':
+      if self.closed:break
+      console.observe(event);continue
      current=self.get(ident)
      if current['status']!='preparing':break
+     if event.get('item_type')=='commandExecution':
+      event=console.observe(event)
+      if event is None:continue
+     event=clean(event)
      if event.get('thread_id'):current['native_thread_id']=event['thread_id']
      if event.get('type')=='item/completed' and event.get('item_type')=='commandExecution' and event.get('exit_code') not in (None,0):self.incident('codex.command',RuntimeError('Command exit '+str(event['exit_code'])+': '+event.get('output','')[:900]),notify=False)
      current['events']=(current.get('events',[])+[event])[-40:];self.put(current)
@@ -181,7 +278,7 @@ class Maintenance:
     if process.returncode:raise RuntimeError('Native Codex worker stopped without success')
     current=self.get(ident)
     if not current.get('summary'):raise RuntimeError('Native coding result missing')
-   finally:watchdog.cancel();terminate(process);self.process=None;(folder/'codex/auth.json').unlink(missing_ok=True)
+   finally:watchdog.cancel();terminate(process);self.process=None;(folder/'codex/auth.json').unlink(missing_ok=True);console.close()
    self.validate(ident)
   except NoSourceChange:
    current=self.get(ident)
@@ -217,6 +314,7 @@ class Maintenance:
    if name not in EDITABLE and name not in self.extensions() and not extension_name(name):raise PermissionError('Manifest contains an unauthorized path')
    path=candidate/name
    data=read_regular(path) if path.exists() else None;sha=digest(data) if data is not None else None
+   if name in READ_ONLY_SUPPORT and sha!=old:raise PermissionError('Read-only validation support changed: '+name)
    if sha==old:continue
    if data is None:raise PermissionError('Source deletion is not enabled')
    original=read_regular(live_path(name,self.root)) if old else b''
@@ -346,8 +444,10 @@ def coding_sandbox(folder,argv):
  for p in ['/usr','/bin','/sbin','/lib','/lib64']:
   if Path(p).exists():cmd+=['--ro-bind',p,p]
  cmd+=['--proc','/proc','--dev','/dev','--tmpfs','/tmp','--dir','/run','--dir','/workspace','--bind',str(candidate),'/workspace','--bind',str(codex),str(codex)]
+ for name in sorted(READ_ONLY_SUPPORT):
+  if (candidate/name).is_file():cmd+=['--ro-bind',str(candidate/name),'/workspace/'+name]
  if (folder/'context').is_dir():cmd+=['--ro-bind',str(folder/'context'),'/context']
- for p in [P/'source',P/'env',P/'tools',P/'bin',BASE/'codex_worker.py',folder/'request.json']:
+ for p in [P/'source',P/'env',P/'tools',P/'bin',P/'pilot.py',BASE/'codex_worker.py',folder/'request.json']:
   cmd+=['--ro-bind',str(p),'/request.json' if p.name=='request.json' else str(p)]
  for p in ['/etc/ssl','/etc/ca-certificates','/etc/resolv.conf','/etc/hosts','/etc/nsswitch.conf','/etc/ld.so.cache']:
   if Path(p).exists():cmd+=['--ro-bind',p,p]
@@ -361,12 +461,13 @@ def validation_sandbox(candidate,argv):
  cmd+=['--proc','/proc','--dev','/dev','--tmpfs','/tmp','--ro-bind',str(candidate),'/workspace','--clearenv','--setenv','HOME','/tmp','--setenv','PATH','/usr/bin:/bin','--chdir','/workspace','--',*argv];return cmd
 
 def validate_candidate(candidate):
- script='''import ast,json,pathlib,importlib.util
+ script='''import ast,json,pathlib,importlib.util,sys,types
 root=pathlib.Path('/workspace');count=0
 for p in root.rglob('*.py'):
  if len(p.parts)>12:raise ValueError('Deep tree')
  ast.parse(p.read_text());count+=1
-spec=importlib.util.spec_from_file_location('speech_pipeline',root/'runtime/speech_pipeline.py');m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
+package=types.ModuleType('argos_candidate_runtime');package.__path__=[str(root/'runtime')];sys.modules[package.__name__]=package
+spec=importlib.util.spec_from_file_location(package.__name__+'.speech_pipeline',root/'runtime/speech_pipeline.py');m=importlib.util.module_from_spec(spec);sys.modules[spec.name]=m;spec.loader.exec_module(m)
 assert m.spoken('Ready. Next sentence.')=='Ready. Next sentence.'
 assert m.spoken('[NASA](https://science.nasa.gov/)')==''
 assert m.spoken('See [NASA](https://science.nasa.gov/).')=='See NASA.'

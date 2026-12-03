@@ -34,8 +34,8 @@ function check(name,ok,detail){console.log(name,ok);report.checks.push({name,ok,
   check('user can drag panel',moved.x!==old.x||moved.y!==old.y);
   const handle=await page.locator('[data-window="summary"] .window-resize').boundingBox();await page.mouse.move(handle.x+8,handle.y+8);await page.mouse.down();await page.mouse.move(handle.x+42,handle.y-40,{steps:8});await page.mouse.up();
   check('user can resize panel',await page.evaluate(w=>{const a=window.ARGOSWorkspace.snapshot().find(x=>x.id==='summary');return a.width!==w.width||a.height!==w.height},moved));
-  await page.locator('[data-window="summary"] [aria-label="Minimizar"]').click();check('minimize creates restore control',await page.locator('#window-dock button').count()===1);await page.locator('#window-dock button').click();
-  await page.locator('[data-window="summary"] [aria-label="Maximizar"]').click();check('maximize',await page.evaluate(()=>window.ARGOSWorkspace.snapshot().find(x=>x.id==='summary').maximized));await page.locator('[data-window="summary"] [aria-label="Maximizar"]').click();
+  await page.locator('[data-window="summary"] [aria-label="Minimize"]').click();check('minimize creates restore control',await page.locator('#window-dock button').count()===1);await page.locator('#window-dock button').click();
+  await page.locator('[data-window="summary"] [aria-label="Maximize"]').click();check('maximize',await page.evaluate(()=>window.ARGOSWorkspace.snapshot().find(x=>x.id==='summary').maximized));await page.locator('[data-window="summary"] [aria-label="Maximize"]').click();
   await page.evaluate(()=>window.ARGOSWorkspace.apply({type:'window.open',id:'controller-test',kind:'note',title:'Observación de ARGOS',text:'Presentación desde un controlador, sin ejecutar tareas.'}));
   check('presentation intent opens a window',await page.locator('[data-window="controller-test"]').count()===1);await page.evaluate(()=>window.ARGOSWorkspace.apply({type:'window.close',id:'controller-test'}));
   await page.evaluate(()=>window.ARGOSWorkspace.apply({type:'workspace.arrange'}));

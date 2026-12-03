@@ -36,7 +36,7 @@ function check(name,ok,detail){report.checks.push({name,ok,detail});console.log(
   const start=await page.evaluate(()=>window.ARGOSWorkspace.snapshot().find(w=>w.id==='general-note'));
   const box=await page.locator('[data-window="general-note"] .window-title').boundingBox();await page.mouse.move(box.x+90,box.y+17);await page.mouse.down();await page.mouse.move(box.x+135,box.y+42,{steps:6});await page.mouse.up();
   await page.waitForTimeout(100);check('user can move windows',await page.evaluate(old=>{const w=window.ARGOSWorkspace.snapshot().find(w=>w.id==='general-note');return w.x!==old.x||w.y!==old.y},start));
-  await page.locator('[data-window="general-note"] [aria-label="Minimizar"]').click();await page.locator('#window-dock button').click();check('minimize and restore',await page.locator('[data-window="general-note"]').isVisible());
+  await page.locator('[data-window="general-note"] [aria-label="Minimize"]').click();await page.locator('#window-dock button').click();check('minimize and restore',await page.locator('[data-window="general-note"]').isVisible());
   await page.evaluate(()=>window.ARGOSWorkspace.openPanel('browser',{url:'https://es.wikipedia.org/wiki/Aurora_polar'}));await page.waitForTimeout(2500);
   const remote=await app.evaluate(({webContents})=>webContents.getAllWebContents().filter(c=>c.getURL().startsWith('https:')).map(c=>({url:c.getURL(),node:c.getLastWebPreferences().nodeIntegration,sandbox:c.getLastWebPreferences().sandbox})));
   check('native browser remains isolated',remote.length>0&&remote.every(c=>!c.node&&c.sandbox),remote);

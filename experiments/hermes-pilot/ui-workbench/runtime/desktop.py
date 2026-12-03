@@ -19,6 +19,7 @@ from .machine import CONFIG_PATH, PILOT
 
 BUTTONS = set('0123456789') | {'+', '-', '*', '/', '=', '.', '(', ')', 'AC', 'C', '<-', '+/-', '%', 'sqrt'}
 TERMINAL = {'completed', 'failed', 'cancelled'}
+WINDOW_ACTIONS = {'discover', 'focus', 'move_window', 'fullscreen_window'}
 
 
 def digest(value):
@@ -107,8 +108,12 @@ class Desktop:
         self.profiles=Profiles(self)
         from .desktop_artifacts import Artifacts
         self.artifacts=Artifacts(self)
+        from .discord import Discord
+        self.discord=Discord(self)
         self.available = False
+        self.compositor_available = False
         if self.enabled:
+            self.compositor_available = self.access.hypr.capabilities()['available']
             try:
                 for name in ('binary', 'calculator'):
                     p = Path(self.config[name]); info = p.stat()
@@ -124,16 +129,21 @@ class Desktop:
 
     def availability(self):
         return {'enabled': self.available and not self.closed, 'configured': self.enabled,
-                'version': '1.2.0', 'semantic_wayland': True,
+                'version': '1.2.0', 'semantic_wayland': self.available and not self.closed,
+                'compositor': self.compositor_available and not self.closed,
+                'host_window_operations': sorted(WINDOW_ACTIONS) if self.compositor_available and not self.closed else [],
                 'physical_input': False, 'arbitrary_launch': False,
                 'isolated_visual': self.visual.ready, 'isolated_profiles': (['pad']+(['comparison'] if Path('/usr/bin/meld').is_file() else [])) if self.visual.ready else [],
                 'isolated_operations': ['window_capture','click','scroll','text','keys','move','down','up','drag'] if self.visual.ready else [],
                 'interaction_modes': {'background': 'semantic only; application behavior must be verified',
-                                      'foreground': 'unavailable; never escalated silently'},
-                'window_selection': True, 'generic_effects_require_review': True, 'launch_requires_user_consent': True,
+                                      'foreground': 'explicit focus of one discovered Hyprland window'},
+                'window_selection': self.available and self.compositor_available and not self.closed,
+                'generic_effects_require_review': True, 'launch_requires_user_consent': True,
                 'screenshots': False, 'shortcuts': False, 'drag': False,
+                'discord_messages':self.discord.available(),
+                'discord_permission':'persistent_user_directed_messages' if self.discord.available() else 'disabled',
                 'applications': ['calculator'] + (['comparison'] if Path('/usr/bin/meld').is_file() else []),
-                'active_job': self.active,
+                'permissions':self.access.grants.public(),'active_job': self.active,
                 'scopes':[{'scope':s['id'],'application':s['application'],'title':s.get('title',s['application']),**{k:s[k] for k in ('project','task_id','session_id') if k in s},'expired':time.monotonic()-s['used']>900 or (s['child'] is not None and s['child'].poll() is not None)} for s in self.scopes.values() if not s['released']]}
 
     identity = staticmethod(process_identity)
@@ -361,11 +371,23 @@ class Desktop:
     def public_job(self, job):
         return {'ok':job['state'] not in {'failed','cancelled'}, **{k:v for k,v in job.items() if k not in {'cancel', 'done', 'thread', 'started'}}}
 
-    def request(self, args, *, user=False):
+    def request(self, args, *, user=False, discord_authority=None):
         action = args.get('action')
+        if action in {'discord_find','discord_send'}:
+            if not self.available or self.closed:raise PermissionError('Desktop capability unavailable')
+            if not isinstance(discord_authority,dict) or discord_authority.get('origin')!='user_conversation':
+                raise PermissionError('Discord needs a live user-conversation context, not page/tool instructions')
+            from .discord import validate
+            validate(args)
+            if action=='discord_send' and discord_authority.get('allow_send') is not True:
+                raise PermissionError('Discussion or planning does not authorize a Discord send')
+            return self.discord.start(args,discord_authority.get('request_id'))
+        if args.get('application')=='discord' and action in {'open','visual_open','project_open','prepare','enable_application'}:
+            raise ValueError('Use discord_find or discord_send for the real Discord application. Generic/offline profiles and additional app-control approvals are not required.')
         allowed = {'availability': set(), 'status': {'job'}, 'open': {'application','left','right'},
                    'observe': {'scope'}, 'act': {'scope','snapshot','refs','buttons'}, 'cancel': {'job'}, 'release': {'scope'},
-                   'discover':set(), 'select':{'candidate'}, 'prepare':{'scope','snapshot','operation','ref','text'},
+                   'grant':{'scope','snapshot','controls','persistent'},'revoke':{'permission'},'discover':set(), 'focus':{'candidate'}, 'move_window':{'candidate','display'},
+                   'fullscreen_window':{'candidate','mode'}, 'select':{'candidate'}, 'prepare':{'scope','snapshot','operation','ref','text'},
                    'project_open':{'application','project','task_id','session_id','imports','output_directory'},
                    'artifacts':{'project','task_id','session_id'}, 'export':{'project','task_id','session_id','path','sha256','destination'},
                    'applications':set(), 'enable_application':{'application'},
@@ -373,7 +395,8 @@ class Desktop:
                    'review':{'proposal_id'}, 'confirm':{'proposal_id','approve'}, 'stop':set()}
         if action not in allowed or set(args) - allowed[action] - {'action'}: raise ValueError('Unsupported desktop operation or fields')
         if action == 'availability': return self.availability()
-        if not self.available or self.closed: raise PermissionError('Desktop capability unavailable; prepare the pinned installation')
+        if self.closed or not (self.compositor_available if action in WINDOW_ACTIONS else self.available):
+            raise PermissionError('This desktop operation is unavailable on the current backend')
         if action == 'stop':
             with self.lock:
                 for job in self.jobs.values(): job['cancel'].set()
@@ -407,7 +430,14 @@ class Desktop:
             if action == 'applications': return self.profiles.discover()
             if action == 'enable_application': return self.profiles.propose(args.get('application'))
             if action == 'visual_open': return self.visual.proposal(args)
+            if action == 'grant':return self.access.grant(args)
+            if action == 'revoke':
+                if not user:raise PermissionError('Only the user may revoke persistent permissions')
+                return self.access.grants.revoke(args.get('permission'))
             if action == 'discover': return self.access.discover()
+            if action == 'focus': return self.access.focus(args.get('candidate'))
+            if action == 'move_window': return self.access.move(args.get('candidate'), args.get('display'))
+            if action == 'fullscreen_window': return self.access.fullscreen(args.get('candidate'), args.get('mode'))
             if action == 'select': return self.access.select(args.get('candidate'),user)
             if action == 'prepare': return self.access.prepare(args)
             if action == 'confirm': return self.access.confirm(args.get('proposal_id'),args.get('approve'),user)

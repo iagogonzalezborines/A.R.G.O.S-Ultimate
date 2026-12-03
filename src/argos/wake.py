@@ -28,8 +28,11 @@ class Utterance:
 
 
 class Endpoint:
-    """20 ms, mono 16 kHz s16 frames; pre-roll, 800 ms silence, 20 s cap."""
-    def __init__(self):
+    """20 ms mono 16 kHz s16; configurable bounds (800 ms silence / 20 s by default)."""
+    def __init__(self, *, silence_frames=40, max_frames=1000):
+        if type(silence_frames) is not int or not 8<=silence_frames<=150 or type(max_frames) is not int or not 50<=max_frames<=1000:
+            raise ValueError('Invalid voice endpoint bounds')
+        self.silence_frames=silence_frames;self.max_frames=max_frames
         self.reset()
 
     def reset(self):
@@ -38,8 +41,10 @@ class Endpoint:
         self.silence = 0
         self.voiced = 0
         self.consecutive = 0
+        self.last_end = None
 
     def feed(self, frame):
+        self.last_end = None
         if len(frame) != 640:
             raise ArgosError("Trama de micrófono incompleta.")
         samples = struct.unpack("<320h", frame)
@@ -54,9 +59,11 @@ class Endpoint:
             self.frames.append(frame)
         self.voiced += int(active)
         self.silence = 0 if active else self.silence + 1
-        if self.silence >= 40 or len(self.frames) >= 1000:
+        if self.silence >= self.silence_frames or len(self.frames) >= self.max_frames:
+            reason='silence' if self.silence>=self.silence_frames else 'limit'
             result = b"".join(self.frames) if self.voiced >= 8 else None
             self.reset()
+            self.last_end=reason
             return result
         return None
 

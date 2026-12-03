@@ -1,4 +1,5 @@
 """Bounded presentation of task artifacts. HTML is always an opaque sandbox frame."""
+import secrets
 import base64
 import hashlib
 from pathlib import Path
@@ -8,10 +9,11 @@ THEME='<style>:root{color-scheme:dark}html[data-theme=light]{color-scheme:light}
 POLICY="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
 
 
-def preview(path):
-    data=read_regular(path,8*1024*1024)
+def preview(path,data=None,metadata_only=False):
+    data=read_regular(path,8*1024*1024) if data is None else data
     result={'path':str(path),'sha256':hashlib.sha256(data).hexdigest(),'bytes':len(data)}
     suffix=Path(path).suffix.lower()
+    if metadata_only:return {**result,'format':suffix,'preview_available':suffix in {'.html','.htm','.png','.glb','.stl','.step','.stp'}}
     if suffix in {'.html','.htm'}:
         value=data.decode('utf-8')
         # CSP precedes every artifact byte, including its own meta tags and scripts.
@@ -21,7 +23,8 @@ def preview(path):
         result.update(kind='image',data_url='data:image/png;base64,'+base64.b64encode(data).decode())
     elif suffix in {'.glb','.stl','.step','.stp'}:
         from projects.model_preview import html
-        result.update(kind='html',html='<meta http-equiv="Content-Security-Policy" content="'+POLICY+'">'+html(data,suffix),notice='Vista técnica o estilizada; no modifica el original ni acredita seguridad mecánica.')
+        token=secrets.token_hex(24)
+        result.update(kind='html',viewer='model',viewer_token=token,html='<meta http-equiv="Content-Security-Policy" content="'+POLICY.replace("worker-src 'none'","worker-src blob:")+'">'+html(data,suffix,token),notice='Vista técnica o estilizada; no modifica el original ni acredita seguridad mecánica.')
     elif suffix=='.blend':
         result.update(kind='binary',text='Persistent project artifact: '+Path(path).name+'\n'+str(len(data))+' bytes. Inspect accompanying source, measurements and preview; opening does not execute it.')
     else:result.update(kind='text',text=clean(data[:262144].decode('utf-8')))

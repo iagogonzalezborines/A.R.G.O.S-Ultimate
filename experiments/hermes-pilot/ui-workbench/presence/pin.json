@@ -1,0 +1,7 @@
+{
+  "three": "0.180.0",
+  "esbuild": "0.28.2",
+  "sha256": "244d8ffa77587caff3df7091f3eff98f49ed57c576c43a2ae5cae19cc997b0c4",
+  "bytes": 124285,
+  "renderer": "three-canvas-perspective"
+}

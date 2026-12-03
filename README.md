@@ -1,5 +1,15 @@
 # ARGOS · Linux 0.3
 
+**Discord con continuidad — 19 de noviembre**: retirado el requisito de repetir todo en una frase; composición y envío desde la conversación, nombres corregidos y una sola operación. Pruebas nativas de actualización/reinicio; aceptación del envío personal por voz pendiente.
+
+**Conversación durante el trabajo — 19 de noviembre**: nuevas intervenciones mediante steering nativo, sin acumular turnos para responderlos después; investigación y entrega visual conservadas.
+
+**Velocidad, continuidad y voz — 17 de noviembre**: fuentes sin bloquear el lector del modelo, recuperación compacta de proyectos, generación de audio acotada y comparación de motores usados por otros Jarvis. Historial y proyectos conservados.
+
+**Clips comunitarios — 11 de noviembre**: herramienta independiente que ARGOS construye y maneja por voz; prueba real de tres clips con subtítulos y originales en 58 segundos. Lotes acotados, sin publicación ni servicios de pago.
+
+**HUD mecánico — 10 de noviembre**: círculo original restaurado y transformaciones 3D por actividad real, con voz reactiva, tres monitores y evidencia visual.
+
 [Workspace multidisplay — 9 de noviembre](experiments/hermes-pilot/reports/workspace-multidisplay-2026-11-09.md): ocultación recuperable, superficies coordinadas, CAD/GLB interactivos y presentación holográfica. [Log de la sesión](docs/validation/session-2026-11-09.md).
 
 [Especialidades técnicas — 9 de noviembre](experiments/hermes-pilot/reports/specialized-2026-11-09.md): diagramas interactivos, CAD paramétrico y Blender mediante Engineering nativo, artefactos persistentes y visores aislados en Project Map. LearnHarness evaluado como candidato separado.

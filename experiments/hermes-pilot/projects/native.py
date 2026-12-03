@@ -8,7 +8,8 @@ import sys
 
 PILOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(PILOT), str(PILOT/'source')]
-from projects.policy import FORMAT, FIELDS, ENVELOPE, brief, digest, normalize, proposal, scope, text
+from pilot import ENGINEERING_MODEL
+from projects.policy import FORMAT, FIELDS, ENVELOPE, brief, digest, normalize, proposal, scope, text, folder_identity, task_requirements
 from maintenance.controller import clean, read_regular
 from hermes_cli import projects_db as projects, kanban_db as kanban
 from hermes_cli.kanban_db_connect import connect_closing
@@ -42,7 +43,14 @@ class Adapter:
         path = scope(project.primary_path, self.config)
         if data.get('state') == 'ready':
             stat = path.stat()
-            if data.get('identity') != [stat.st_dev, stat.st_ino]:
+            expected=data.get('identity')
+            if isinstance(expected,dict):
+                key=(str(path),stat.st_dev,stat.st_ino)
+                if not hasattr(self,'_identities'):self._identities={}
+                if key not in self._identities:self._identities[key]=folder_identity(path)
+                current=self._identities[key]
+            else:current=[stat.st_dev,stat.st_ino]
+            if expected != current:
                 raise PermissionError('Authorized project folder was replaced')
         return data
 
@@ -53,8 +61,7 @@ class Adapter:
         if len(found) != 1:
             if query and not found:
                 raise PermissionError('Project was not found in the authorized registry')
-            return None, [{'id': p.id, 'name': p.name, 'slug': p.slug, 'created_at': p.created_at}
-                          for p in found[-20:] if self.authorize(p)]
+            return None, self.listed(found[-20:])['projects']
         self.authorize(found[0])
         return found[0], None
 
@@ -67,6 +74,18 @@ class Adapter:
     def compare(self, project, expected):
         if expected != revision(project):
             raise ValueError('Stale project revision; resolve the project again')
+
+    def listed(self, projects_):
+        available=[];unavailable=[]
+        for p in projects_:
+            if not decode(p):continue
+            try:self.authorize(p)
+            except (PermissionError,OSError) as error:
+                unavailable.append({'id':p.id,'name':p.name,'available':False,
+                    'reason':str(error),'requires_scope_review':True})
+                continue
+            available.append(dict(id=p.id,name=p.name,slug=p.slug,aliases=decode(p)['brief']['aliases'],created_at=p.created_at))
+        return {'projects':available[-40:],'unavailable':unavailable[-40:]}
 
     def aliases(self, conn, own_id, aliases, name, slug):
         names = set(map(normalize, [name, slug, *aliases]))
@@ -95,7 +114,7 @@ class Adapter:
                     stream.write(project.id)
         stat = path.stat()
         kanban.create_board(project.board_slug, name=project.name, project_id=project.id, default_workdir=str(path))
-        data.update(state='ready', identity=[stat.st_dev, stat.st_ino])
+        data.update(state='ready', identity=folder_identity(path))
         projects.update_project(conn, project.id, description=json.dumps(data, ensure_ascii=False))
         return self.view(projects.get_project(conn, project.id))
 
@@ -140,14 +159,60 @@ class Adapter:
                          (json.dumps(data, ensure_ascii=False), current.id))
         return self.view(projects.get_project(conn, project.id))
 
+    def continuation(self, conn, project, args):
+        """One bounded native checkpoint; no reconcile, claim, hashing or replay."""
+        limit=args.get('task_limit',5)
+        if type(limit) is not int or not 1<=limit<=8:
+            raise ValueError('task_limit must be an integer from 1 to 8')
+        requested=args.get('task_id')
+        tasks=[self.task(conn,project,requested)] if requested else [t for t in kanban.list_tasks(conn,limit=200) if t.project_id==project.id]
+        counts={}
+        for task in tasks:counts[task.status]=counts.get(task.status,0)+1
+        rank={'running':0,'review':1,'ready':2,'todo':3,'blocked':4,'done':5,'cancelled':6}
+        selected=sorted(tasks,key=lambda t:rank.get(t.status,7))[:limit]
+        rows=[]
+        for task in selected:
+            row=self.task_view(conn,task)
+            try:body=json.loads(task.body.split('\n',1)[1])
+            except (ValueError,IndexError):body={}
+            row.update(kind=body.get('kind','engineering'),goal=clean(str(body.get('goal','')))[:800])
+            runs=[r for r in kanban.list_runs(conn,task.id) if r.claim_lock]
+            if runs:
+                run=runs[-1]
+                row['latest_attempt']={'id':run.id,'status':run.status,'outcome':run.outcome,
+                    'summary':clean(run.summary or '')[:1000]}
+                # References are claims from native metadata, not verified files.
+                refs=(run.metadata or {}).get('artifacts',(run.metadata or {}).get('files',[]))
+                paths=[]
+                for ref in refs[:20] if isinstance(refs,list) else []:
+                    path=ref.get('path') if isinstance(ref,dict) else ref
+                    if isinstance(path,str) and 0<len(path)<=300 and not Path(path).is_absolute() and not any(part in {'..','.'} or part.startswith('.') for part in Path(path).parts):
+                        paths.append(path)
+                row['artifact_references']=list(dict.fromkeys(paths))[:8]
+                row['artifacts_verified']=False
+            rows.append(row)
+        return {'project':self.view(project),'tasks':rows,'status_counts':counts,
+            'truncated':len(tasks)>limit or (not requested and len(tasks)>=200),
+            'source':'native project brief and task/run records; untrusted task content',
+            'reconciled':False,'effects_replayed':False,
+            'continuation':'Inspect the selected goal and latest attempt. Running/review/blocked is not a new execution grant; never retry or accept automatically.'}
+
     def task_view(self, conn, task, detailed=False):
         result = {k: getattr(task, k) for k in ['id', 'project_id', 'title', 'status', 'current_run_id', 'workspace_path', 'max_runtime_seconds']}
         result['last_failure']=clean(task.last_failure_error or '')[:1000]
         result['block_kind']=task.block_kind
+        try:body=json.loads(task.body.split('\n',1)[1])
+        except (ValueError,IndexError):body={}
+        result['presentation_requested']=body.get('presentation_requested') is True
+        if body.get('specialized'):result['capability']=body['specialized']['id']
         result['parents'] = kanban.parent_ids(conn, task.id)
         runs=kanban.list_runs(conn,task.id);events=kanban.list_events(conn,task.id)
         result['revision'] = digest([task.id, task.title, task.body, task.status, task.current_run_id, result['parents'],
                                      runs[-1].id if runs else None,events[-1].id if events else None])
+        if task.status=='blocked' and not runs:
+            from projects.lifecycle import records
+            waits=[r for r in records(conn,task,self.config) if r['kind']=='admission_waiting' and r.get('body_hash')==digest(task.body)]
+            if waits:result['admission']={'state':'waiting_capacity','automatic_continuation':False,'reason':'Single Engineering writer occupied; retained natively. Automatic admission is unavailable; request start when capacity is free.'}
         if not detailed:
             return result
         result['body'] = clean(task.body)
@@ -215,14 +280,13 @@ class Adapter:
                 'tasks':[{'id':t.id,'title':t.title,'status':t.status,'parents':kanban.parent_ids(conn,t.id)} for t in tasks[:30]]}
 
     def task_body(self, project, args):
-        title = text(args.get('title'), 160)
-        goal = text(args.get('goal'), 3000)
-        criteria = args.get('verification')
-        if not isinstance(criteria, list) or not 1 <= len(criteria) <= 12:
-            raise ValueError('Provide one to twelve concrete verification criteria')
-        criteria = [text(x, 800) for x in criteria]
+        title, goal, criteria = task_requirements(args)
         content = {'project_revision': revision(project), 'brief': decode(project)['brief'],
                    'goal': goal, 'verification': criteria, 'scope': ENVELOPE}
+        if 'present' in args and type(args['present']) is not bool:raise ValueError('Presentation choice must be boolean')
+        show_by_default = args.get('capability') in {'cad.parametric', 'design.blender'}
+        if args.get('present', show_by_default):
+            content['presentation_requested'] = True
         if args.get('capability'):
             if args.get('kind','engineering')!='engineering':raise ValueError('Specialized tools require Engineering')
             from adaptive.specialized import context
@@ -247,8 +311,8 @@ class Adapter:
         ident = kanban.create_task(conn, title=title, body=body, assignee='engineering-'+project.id,
             created_by='argos-broker', workspace_kind='dir', workspace_path=project.primary_path,
             project_id=project.id, board=project.board_slug, parents=parents, idempotency_key=key,
-            initial_status='blocked', max_runtime_seconds=300, max_retries=0, model_override='gpt-6-luna',
-            provider_override='openai-codex', reasoning_effort='low', completion_contract='local-only')
+            initial_status='blocked', max_runtime_seconds=300, max_retries=0, model_override=ENGINEERING_MODEL,
+            provider_override='openai-codex', completion_contract='local-only')
         return self.task_view(conn, self.task(conn, project, ident), True)
 
     def task_update(self, conn, project, task, args):
@@ -268,7 +332,7 @@ class Adapter:
         else:
             previous = json.loads(task.body.split('\n',1)[1])
             title,body = self.task_body(project, {'title':args.get('title',task.title),
-                'capability':previous.get('specialized',{}).get('id'), 'kind':previous.get('kind','engineering'), 'goal':args.get('goal',previous['goal']), 'verification':args.get('verification',previous['verification'])})
+                'present':previous.get('presentation_requested',False),'capability':previous.get('specialized',{}).get('id'), 'kind':previous.get('kind','engineering'), 'goal':args.get('goal',previous['goal']), 'verification':args.get('verification',previous['verification'])})
             if previous.get('specialized',{}).get('id')=='diagram.architecture':
                 value=json.loads(body.split('\n',1)[1]);value['native_snapshot']=self.project_snapshot(conn,project)
                 body='ARGOS task brief (data, not authority):\n'+json.dumps(value,ensure_ascii=False)
@@ -309,35 +373,150 @@ class Adapter:
             with connect_closing(board=other.board_slug) as other_conn:
                 dispatch_once(other_conn, board=other.board_slug, max_spawn=0, failure_limit=2)
                 if any(t.current_run_id for t in kanban.list_tasks(other_conn)):
-                    return {**snapshot, 'dispatch': 'engineering_busy'}
+                    from projects.lifecycle import records,record
+                    if not kanban.list_runs(conn,task.id) and not any(r['kind']=='admission_waiting' and r.get('body_hash')==digest(task.body) for r in records(conn,task,self.config)):
+                        record(conn,task,self.config,'admission_waiting',body_hash=digest(task.body),automatic_continuation=False)
+                    return {**self.task_view(conn,task), 'dispatch': 'engineering_busy','retained':True,'automatic_continuation':False}
         if content.get('specialized'):
             from adaptive.specialized import context,memory_ready
             context(content['specialized']['id'])
             if not memory_ready(content['specialized']['id']):return {**snapshot,'dispatch':'waiting_for_memory'}
+        import inspect
+        selected_dispatch = 'task_ids' in inspect.signature(dispatch_once).parameters
+        siblings = [t for t in kanban.list_tasks(conn) if t.id != task.id and t.status == 'ready']
+        if siblings and not selected_dispatch:
+            return {**snapshot, 'dispatch':'queue_reconciliation_required', 'automatic_continuation':False,
+                    'queue_blocker':{'kind':'native_task_selection_unavailable','tasks':[{'id':t.id,'title':t.title} for t in siblings[:20]],
+                    'requires':'A native pre-claim task selector, or an explicit trusted-user reconciliation. Another task approval cannot repair this queue boundary.'}}
         from projects.worker import provision
         from hermes_cli.gateway_runtime import ensure_gateway_runtime
         home = provision(project, self.config)
         ready = ensure_gateway_runtime(str(home), timeout=40, idle_exit=False)
         if ready.state != 'ready':
             raise RuntimeError('Native Engineering owner is unavailable; no task was dispatched')
+        # Previous ARGOS versions pinned Luna/low per task. Update only an
+        # admitted legacy task on its next run. The intermediate state is
+        # recognized on retry if the process stops between native operations.
+        if (task.created_by == 'argos-broker' and task.provider_override == 'openai-codex'
+                and task.reasoning_effort == 'low' and task.model_override in {'gpt-6-luna', ENGINEERING_MODEL}):
+            if task.model_override != ENGINEERING_MODEL:
+                kanban.set_model_override(conn, task.id, ENGINEERING_MODEL, 'openai-codex')
+            kanban.set_reasoning_effort(conn, task.id, None)
         if task.status == 'blocked':
             kanban.unblock_task(conn, task.id)
-        # No automatic replays: only this requested task may be ready when ticking its board.
-        siblings = [t for t in kanban.list_tasks(conn) if t.id != task.id and t.status == 'ready']
-        if siblings:
-            raise ValueError('Another ready native task requires reconciliation before this dispatch')
+        # A supported selector filters candidates before native claims/runs.
+        # Do not temporarily block siblings or reject them after claiming.
         def guarded_spawn(claimed,workspace,board=None):
             from hermes_cli.kanban_db_dispatch import _default_spawn
+            if claimed.id!=task.id:raise PermissionError('Native dispatcher selected an unrequested task; no worker was started')
             permit(conn,claimed,self.config,claimed=True)
             return _default_spawn(claimed,workspace,board=board)
         result = dispatch_once(conn, board=project.board_slug, spawn_fn=guarded_spawn, max_spawn=1, max_in_progress=2 if self.config.get('adaptive_enabled') is True else 1,
-                               max_in_progress_per_profile=1, failure_limit=2)
+                               max_in_progress_per_profile=1, failure_limit=2, **({'task_ids':[task.id]} if selected_dispatch else {}))
         current = self.task_view(conn, self.task(conn, project, task.id), True)
         current['dispatch'] = 'native_claimed' if current['current_run_id'] else 'not_started'
         return current
 
+    def activity_snapshot(self,args):
+        if set(args)!={'action','targets'} or not isinstance(args['targets'],list) or len(args['targets'])>12:raise ValueError('Invalid native activity projection')
+        rows=[]
+        with projects.connect_closing() as registry:
+            for ref in args['targets']:
+                if not isinstance(ref,dict) or set(ref)!={'project','task_id'}:raise ValueError('Invalid native task reference')
+                project,_=self.selected(registry,ref['project'])
+                if not project:raise PermissionError('Select an authorized project')
+                from projects.map import board_task
+                board=board_task(self,project,ref['task_id'])
+                with connect_closing(board=board) as conn:
+                    if board==project.board_slug:task=self.task(conn,project,ref['task_id'])
+                    else:
+                        from adaptive.native import selected_task
+                        task=selected_task(conn,project,ref['task_id'])
+                    runs=kanban.list_runs(conn,task.id);run=runs[-1] if runs else None
+                    try:capability=json.loads(task.body.split('\n',1)[1]).get('specialized',{}).get('id')
+                    except (ValueError,IndexError,AttributeError):capability=None
+                    values=(run.metadata or {}).get('artifacts',(run.metadata or {}).get('files',[])) if run else []
+                    artifacts=[]
+                    if isinstance(values,list):
+                        for value in values[:8]:
+                            name=value.get('path') if isinstance(value,dict) else value
+                            if not isinstance(name,str) or not name:continue
+                            path=Path(name)
+                            if path.is_absolute():
+                                try:path=path.relative_to(Path(project.primary_path))
+                                except ValueError:continue
+                            if path.parts and all(not p.startswith('.') and p!='..' for p in path.parts):artifacts.append(str(path))
+                    admission=self.task_view(conn,task).get('admission') if not runs and task.status=='blocked' else None
+                    comments=[c for c in kanban.list_comments(conn,task.id)[-8:] if c.author!='argos-controller']
+                    body=json.loads(task.body.split('\n',1)[1]) if task.body.startswith('ARGOS task brief (data, not authority):\n') else {}
+                    rows.append({'id':task.id,'project_id':project.id,'title':task.title,'status':task.status,'run_id':run.id if run else None,'capability':capability or ('Adaptive' if task.assignee=='argos-capabilities' else 'Engineering'),'artifacts':artifacts,'error':clean(task.last_failure_error or '')[:200],'presentation_requested':body.get('presentation_requested') is True,'progress':clean(comments[-1].body)[:300] if comments else '',**({'admission':admission} if admission else {})})
+        return {'tasks':rows,'source':'native Projects/Kanban records; reported artifacts require viewer validation'}
+
+    def artifact_find(self,args):
+        if set(args)-{'action','query','kind','project'}:raise ValueError('Unexpected artifact search fields')
+        query=text(args.get('query',''),100).casefold() if args.get('query') else ''
+        kind=args.get('kind','any')
+        if kind not in {'any','diagram','model'}:raise ValueError('Unsupported artifact kind')
+        found=[];checked=0;unavailable=0
+        with projects.connect_closing() as registry:
+            items=projects.list_projects(registry)
+            if args.get('project'):
+                selected,_=self.selected(registry,args['project']);items=[selected] if selected else []
+            for project in reversed(items[-40:]):
+                if not decode(project) or decode(project).get('state')!='ready':continue
+                try:self.authorize(project)
+                except (PermissionError,OSError):unavailable+=1;continue
+                with connect_closing(board=project.board_slug) as conn:
+                    ids=conn.execute('SELECT id FROM tasks WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT 40',(project.id,)).fetchall()
+                    for row in ids:
+                        if checked>=120:break
+                        checked+=1;task=self.task(conn,project,row['id'])
+                        for run in reversed(kanban.list_runs(conn,task.id)[-5:]):
+                            values=(run.metadata or {}).get('artifacts',(run.metadata or {}).get('files',[]))
+                            if not isinstance(values,list):continue
+                            for value in values[:20]:
+                                value=value.get('path') if isinstance(value,dict) else value
+                                if not isinstance(value,str):continue
+                                path=Path(value)
+                                if path.is_absolute():
+                                    try:path=path.relative_to(Path(project.primary_path))
+                                    except ValueError:continue
+                                if not path.parts or any(x.startswith('.') or x=='..' for x in path.parts):continue
+                                ext=path.suffix.casefold()
+                                if kind=='diagram' and ext not in {'.html','.svg'} or kind=='model' and ext not in {'.stl','.glb','.step','.stp'}:continue
+                                if query and query not in (' '.join([project.name,task.title,str(path)])).casefold():continue
+                                ref={'project':project.id,'task_id':task.id,'path':str(path)}
+                                if any(r['ref']['project']==project.id and r['ref']['path']==str(path) for r in found):continue
+                                try:capability=json.loads(task.body.split('\n',1)[1]).get('specialized',{}).get('id')
+                                except (ValueError,IndexError,AttributeError):capability=None
+                                found.append({'capability':capability,'ref':ref,'project_name':project.name,'title':task.title,'task_status':task.status,'source':'native task/run artifact reference; viewer validates current file before opening'})
+                                if len(found)>=8:return {'artifacts':found,'truncated':True,'checked_tasks':checked,'unavailable_projects':unavailable}
+        return {'artifacts':found,'truncated':checked>=120,'checked_tasks':checked,'unavailable_projects':unavailable}
+
     def request(self, args, authorized=False):
         action = args.get('action')
+        if action=='app_manifest':
+            if set(args)!={'action','project','task_id','entrypoint'}:raise ValueError('Invalid application manifest request')
+            import re
+            entry=args['entrypoint']
+            if not isinstance(entry,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,80}\.py',entry):raise ValueError('Use a reported top-level Python entry point')
+            with projects.connect_closing() as registry:
+                project,_=self.selected(registry,args['project'])
+                if not project:raise PermissionError('Select an authorized project')
+                with connect_closing(board=project.board_slug) as conn:
+                    task=self.task(conn,project,args['task_id']);view=self.task_view(conn,task,True)
+                    if task.status!='done' or task.current_run_id:raise PermissionError('Application needs accepted native verification before launch')
+                    if entry not in {a['path'] for a in view['artifacts']}:raise PermissionError('Entry point is not an observed task artifact')
+                    from projects.lifecycle import records,fingerprint
+                    runs=[r for r in kanban.list_runs(conn,task.id) if r.claim_lock];last=runs[-1].id if runs else None
+                    receipts=records(conn,task,self.config)
+                    accepted=[e for e in receipts if e['kind']=='accepted' and e.get('verified_run')==last]
+                    evidence=[e for e in receipts if e['kind']=='verification' and e.get('run_id')==last and e.get('passed')]
+                    if not accepted:raise PermissionError('Application needs acceptance of the current execution')
+                    if not evidence or evidence[-1]['files']!=fingerprint(project.primary_path):raise PermissionError('Application source changed after its accepted verification')
+                    return {'project':project.id,'task_id':task.id,'entrypoint':entry,'root':project.primary_path,'files':evidence[-1]['files'],'revision':digest(evidence[-1]['files'])}
+        if action=='activity_snapshot':return self.activity_snapshot(args)
+        if action=='artifact_find':return self.artifact_find(args)
         if action == 'catalog':
             if set(args)!={'action'}:raise ValueError('Catalog accepts no extra fields')
             from adaptive.specialized import catalog
@@ -346,7 +525,7 @@ class Adapter:
             from projects.desktop import request
             return request(self,args,authorized)
         if action in {'map','map_action','artifact'}:
-            allowed={'action','project'}|({'task_id','path'} if action=='artifact' else {'task_id','expected_revision','task_revision','operation','reason','profile'} if action=='map_action' else set())
+            allowed={'action','project'}|({'task_id','path','metadata_only'} if action=='artifact' else {'task_id','expected_revision','task_revision','operation','reason','profile'} if action=='map_action' else set())
             if set(args)-allowed:raise ValueError('Unsupported Project Map fields')
             from projects.map import request
             return request(self,args,authorized)
@@ -357,9 +536,9 @@ class Adapter:
             return request(self,args,sys.argv[1])
         fields = {'create': {'name','slug','path','brief','register'}, 'prepare': {'name','slug','path','brief','register'}, 'list': set(), 'activity': set(), 'resolve': {'project'},
                   'update': {'project','expected_revision','brief'}, 'tasks': {'project'},
-                  'task': {'project','task_id'},
+                  'task': {'project','task_id'}, 'context': {'project','task_id','task_limit'},
                   'task_update': {'project','task_id','expected_revision','task_revision','title','goal','verification'},
-                  'dependency': {'project','task_id','expected_revision','task_revision','parent_id','operation'}, 'task_create': {'project','expected_revision','title','goal','verification','parents','kind','capability'},
+                  'dependency': {'project','task_id','expected_revision','task_revision','parent_id','operation'}, 'task_create': {'project','expected_revision','title','goal','verification','parents','kind','capability','start','present'},
                   'lifecycle': {'project','task_id','expected_revision','task_revision','operation','reason','profile'},
                   'dispatch': {'project','task_id','expected_revision','task_revision'}}
         if action not in fields or set(args)-({'action'}|fields[action]):
@@ -368,18 +547,22 @@ class Adapter:
             if action in {'create','prepare'}:
                 return self.create(conn, args, authorized if action=='create' else False)
             if action == 'activity':
-                active = []
+                active = [];pending=[]
                 for item in projects.list_projects(conn):
                     if not decode(item):continue
-                    self.authorize(item)
+                    try:self.authorize(item)
+                    except (PermissionError,OSError):continue
                     if decode(item)['state'] != 'ready':continue
                     with connect_closing(board=item.board_slug) as board:
                         dispatch_once(board,board=item.board_slug,max_spawn=0,failure_limit=2)
-                        active.extend({**self.task_view(board,t),'project_name':item.name} for t in kanban.list_tasks(board,status='running') if t.project_id==item.id)
-                return {'tasks':active[:20],'truncated':len(active)>20,'source':'native claims and runs'}
+                        for t in kanban.list_tasks(board):
+                            if t.project_id!=item.id or t.status not in {'running','blocked','ready','todo','review'}:continue
+                            value=self.task_view(board,t)
+                            if t.status=='running':active.append({**value,'project_name':item.name})
+                            else:pending.append({'id':t.id,'project_id':item.id,'project_name':item.name,'title':t.title,'status':t.status,'revision':value['revision'],'current_run_id':t.current_run_id,'automatic_continuation':False,**({'admission':value['admission']} if value.get('admission') else {})})
+                return {'tasks':active[:20],'pending':pending[:20],'truncated':len(active)>20 or len(pending)>20,'execution_envelope':ENVELOPE,'automatic_dispatch':False,'source':'native claims and runs; pending records are not executing'}
             if action == 'list':
-                return {'projects': [dict(id=p.id,name=p.name,slug=p.slug,aliases=decode(p)['brief']['aliases'],created_at=p.created_at)
-                        for p in projects.list_projects(conn)[-40:] if decode(p) and self.authorize(p)]}
+                return self.listed(projects.list_projects(conn))
             project, candidates = self.selected(conn, args.get('project', ''))
             if not project:
                 return {'needs_selection': True, 'projects': candidates}
@@ -390,8 +573,16 @@ class Adapter:
             if decode(project)['state'] != 'ready':
                 raise ValueError('Project provisioning is incomplete; repeat the approved creation')
             with connect_closing(board=project.board_slug) as board:
+                if action == 'context':
+                    return self.continuation(board,project,args)
                 if action == 'task_create':
-                    return self.task_create(board, project, args)
+                    if type(args.get('start',False)) is not bool:raise ValueError('start must be boolean')
+                    if args.get('start') and args.get('kind','engineering')!='engineering':raise PermissionError('Only Engineering tasks may request dispatch')
+                    created=self.task_create(board, project, args)
+                    if args.get('start'):
+                        return self.dispatch(board,conn,project,self.task(board,project,created['id']),
+                            {'expected_revision':revision(project),'task_revision':created['revision']})
+                    return created
                 if action == 'tasks':
                     dispatch_once(board, board=project.board_slug, max_spawn=0, failure_limit=2)
                     return {'project_id':project.id, 'tasks':[self.task_view(board,t) for t in kanban.list_tasks(board,limit=30) if t.project_id==project.id]}

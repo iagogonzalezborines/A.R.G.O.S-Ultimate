@@ -21,10 +21,34 @@ FIXTURE = ROOT / "workspaces/disposable"
 SOCKET = ROOT / "private/broker.sock"
 PYTHON = ROOT / "env/bin/python"
 PIN = "0073fa98cfcf61c066a919df4b336924720f8463"
+CONVERSATION_MODEL = "gpt-6-luna"
+ENGINEERING_MODEL = "gpt-6.2-sol"
+ENGINEERING_EFFORT = "ultra"
+DEFAULT_CONVERSATION_MODE = "auto"
+CONVERSATION_MODES = ("auto", "ultra", "fast")
 
 
-def environment():
+def conversation_profile(mode):
+    if mode == "auto":
+        return CONVERSATION_MODEL, "none"
+    if mode == "ultra":
+        return ENGINEERING_MODEL, ENGINEERING_EFFORT
+    if mode == "fast":
+        return CONVERSATION_MODEL, "none"
+    raise ValueError("Unknown conversation mode")
+
+
+def engineering_codex(pilot_root):
+    """Use the independently installed Engineering bundle when present."""
+    override = pilot_root / "bin/engineering/codex"
+    return override if override.is_file() else pilot_root / "bin/codex"
+
+
+def environment(*, recent_codex=False):
     """Allowlist environment: never inherit credentials, CODEX_HOME, proxies or agents."""
+    codex_dirs = [ROOT / "bin"]
+    if recent_codex and engineering_codex(ROOT).parent != codex_dirs[0]:
+        codex_dirs.insert(0, engineering_codex(ROOT).parent)
     return {
         "HOME": str(ROOT / "home"), "HERMES_HOME": str(STATE),
         "HERMES_RUNTIME_DIR": str(ROOT / "tools"),
@@ -34,13 +58,13 @@ def environment():
         "XDG_CACHE_HOME": str(ROOT / "home/.cache"),
         "XDG_STATE_HOME": str(ROOT / "home/.local/state"),
         "PATH": ":".join(map(str, [ROOT / "env/bin", ROOT / "tools/node-26.12.1-linux-x64/bin",
-                                    ROOT / "tools/npm-12.0.2-linux-x64/bin", ROOT / "bin", Path("/usr/bin"), Path("/bin")])),
+                                    ROOT / "tools/npm-12.0.2-linux-x64/bin", *codex_dirs, Path("/usr/bin"), Path("/bin")])),
         "LANG": "C.UTF-8", "TERM": "xterm-256color", "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(SOURCE), "UV_CACHE_DIR": str(ROOT / "cache"),
     }
 
 
-def sandbox(argv, *, network=False, desktop=False, codex_write=False, controller_configure=False):
+def sandbox(argv, *, network=False, desktop=False, codex_write=False, controller_configure=False, recent_codex=False):
     """OS boundary shared by native Hermes, its tools, plugins and their children."""
     cmd = ["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--unshare-all"]
     if network:
@@ -67,7 +91,7 @@ def sandbox(argv, *, network=False, desktop=False, codex_write=False, controller
     cmd += ["--bind" if codex_write else "--ro-bind", str(FIXTURE), str(FIXTURE)]
     if SOCKET.exists():
         cmd += ["--ro-bind", str(SOCKET), "/run/argos-broker.sock"]
-    env = environment()
+    env = environment(recent_codex=recent_codex)
     if desktop:
         runtime = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"))
         wayland = os.environ.get("WAYLAND_DISPLAY", "wayland-1")

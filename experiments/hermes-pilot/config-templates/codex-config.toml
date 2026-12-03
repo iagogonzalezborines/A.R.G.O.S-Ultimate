@@ -2,6 +2,9 @@
 cli_auth_credentials_store="file"
 forced_login_method="chatgpt"
 web_search="live"
+[features]
+shell_tool=false
+apps=false
 [mcp_servers.argos-workspace]
 command="/home/tyrant/.local/share/argos-hermes-pilot/env/bin/python"
 args=["/home/tyrant/.local/share/argos-hermes-pilot/checks/workspace_mcp.py"]

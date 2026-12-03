@@ -53,27 +53,30 @@ with tempfile.TemporaryDirectory() as d:
 '''
 
 
-def limits():
+def limits(media=False):
     resource.setrlimit(resource.RLIMIT_CPU,(20,20))
-    resource.setrlimit(resource.RLIMIT_AS,(1024**3,1024**3))
-    resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024**2,16*1024**2))
+    memory=(2 if media else 1)*1024**3
+    resource.setrlimit(resource.RLIMIT_AS,(memory,memory))
+    size=(64 if media else 16)*1024**2
+    resource.setrlimit(resource.RLIMIT_FSIZE,(size,size))
 
 
 def verify(root,profile,*,capability=None,artifacts=None):
     if profile=='specialized_integrity':return verify_specialized(root,capability,artifacts)
-    if profile not in {'python_unittest','model_library_v1','model_library_v2'}:raise ValueError('Unregistered verification profile')
+    if profile not in {'python_unittest','media_clips','model_library_v1','model_library_v2'}:raise ValueError('Unregistered verification profile')
     before=fingerprint(root);start=time.monotonic()
     argv=['/usr/bin/python','-B','-c',MODEL_LIBRARY_V2 if profile=='model_library_v2' else MODEL_LIBRARY] if profile.startswith('model_library_') else ['/usr/bin/python','-B','-m','unittest','discover','-v']
     # A regular temporary file bounds child output with RLIMIT_FSIZE; no unbounded pipe buffer.
     import tempfile
     with tempfile.TemporaryFile() as output:
-        child=subprocess.Popen(validation_sandbox(root,argv),stdout=output,stderr=output,start_new_session=True,preexec_fn=limits)
+        child=subprocess.Popen(validation_sandbox(root,argv),stdout=output,stderr=output,start_new_session=True,preexec_fn=lambda:limits(profile=='media_clips'))
         try:code=child.wait(timeout=25)
         except subprocess.TimeoutExpired:
             os.killpg(child.pid,signal.SIGKILL);child.wait();code=-1
         output.seek(0);result=clean(output.read(16384).decode('utf-8','replace'))
     after=fingerprint(root)
     meaningful=('ARGOS_CLI_ACCEPTANCE:' in result if profile=='model_library_v2' else 'ARGOS_ACCEPTANCE:' in result) if profile.startswith('model_library_') else 'Ran ' in result and 'Ran 0 tests' not in result
+    if profile=='media_clips' and ('skipped=' in result or '... skipped ' in result):meaningful=False
     return {'profile':profile,'passed':code==0 and meaningful and before==after,'exit_code':code,
             'output':result,'seconds':time.monotonic()-start,'files':after,'snapshot_unchanged':before==after}
 
@@ -90,7 +93,7 @@ def verify_specialized(root,capability,artifacts):
     cmd=validation_sandbox(root,argv)
     index=cmd.index('--')
     pilot=Path(__file__).resolve().parents[1]
-    cmd[index:index]=['--ro-bind',str(pilot/'tools'),str(pilot/'tools'),'--ro-bind',str((pilot/'tools').resolve()),str((pilot/'tools').resolve()),'--ro-bind',str(pilot/'adaptive/verify_artifacts.py'),'/verify.py','--setenv','OPENBLAS_NUM_THREADS','2','--setenv','OMP_NUM_THREADS','2']
+    cmd[index:index]=['--ro-bind',str(pilot/'tools'),str(pilot/'tools'),'--ro-bind',str((pilot/'tools').resolve()),str((pilot/'tools').resolve()),'--ro-bind',str(pilot/'adaptive/verify_artifacts.py'),'/verify.py','--ro-bind',str(pilot/'adaptive/blender_qa.py'),'/blender_qa.py','--setenv','OPENBLAS_NUM_THREADS','2','--setenv','OMP_NUM_THREADS','2']
     def bounded():
         resource.setrlimit(resource.RLIMIT_CPU,(40,40));resource.setrlimit(resource.RLIMIT_AS,(4*1024**3,4*1024**3));resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024**2,16*1024**2))
     start=time.monotonic()

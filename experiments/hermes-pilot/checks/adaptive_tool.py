@@ -1,5 +1,6 @@
 """Opt-in experimental surface; does not replace the existing projects tool."""
-from project_tool import S
+try:from .project_tool import S
+except ImportError:from project_tool import S
 NODE={'type':'object','additionalProperties':False,'required':['id','title','capability','parents'],
       'properties':{'id':S,'title':S,'capability':S,'parents':{'type':'array','items':S},
                     'payload':{'type':'object','properties':{'text':S,'format':S},'additionalProperties':False}}}
@@ -15,3 +16,5 @@ TOOL={'name':'adaptive','description':'Experimental bounded capability network. 
           'project':S,'expected_revision':S,'capability':S,'title':S,'task_id':S,'task_revision':S,
           'payload':NODE['properties']['payload'],'parents':{'type':'array','items':S,'maxItems':8},
           'nodes':{'type':'array','items':NODE,'maxItems':8}}}}
+
+TOOL['argos']={'intents': ['D', 'E'], 'context': 'authorized native task and available role', 'mode': 'native bounded work', 'permission': 'existing native admission and project scope', 'outputs': ['activity', 'task reference'], 'verification': 'native run evidence'}

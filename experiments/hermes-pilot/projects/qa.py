@@ -80,6 +80,19 @@ class NativeProjectTests(unittest.TestCase):
                        'expected_revision':updated['revision'],'task_revision':task['revision']})
         self.assertEqual(self.call({'action':'task','project':project['id'],'task_id':task['id']})['runs'],[])
 
+    def test_recorded_proposal_shapes_resolve_to_one_native_project_after_review(self):
+        fields={'action':'propose','brief':self.idea['brief']}
+        calls=[{'title':'Mount Adapter','slug':'mount-adapter','present':True}, {'title':'Mount Adapter'},
+               {'title':'Mount Adapter','slug':'mount-adapter','register':False,
+                'path':str(self.root/'repositories/mount-adapter')}, {'project':'Mount Adapter'}]
+        views=[self.call({**fields,**args}) for args in calls]
+        self.assertEqual(len({view['id'] for view in views}),1)
+        self.assertFalse((self.root/'repositories/mount-adapter').exists())
+        self.assertEqual(self.call({'action':'list'})['projects'],[])
+        actual=self.call({'action':'confirm','proposal_id':views[0]['id'],'approve':True},user=True)
+        self.assertEqual(self.call({'action':'context','project':'Mount Adapter'})['project']['id'],actual['project']['id'])
+        self.assertEqual(self.call({**fields,'name':'Mount Adapter'})['status'],'registered')
+
     def test_concurrent_duplicates_and_native_dependencies(self):
         project = self.create()
         self.assertEqual(self.create()['id'],project['id'])
@@ -162,7 +175,7 @@ class NativeProjectTests(unittest.TestCase):
     def test_feature_gate_and_approval_cannot_be_forged(self):
         config = {**self.config,'projects_enabled':False}
         self.config_path.write_text(json.dumps(config));self.broker=self.fresh()
-        self.assertEqual(self.call({'action':'availability'}),{'enabled':False,'project_map':False})
+        self.assertEqual(self.call({'action':'availability'}),{'enabled':False,'project_map':False,'notes':False,'specialists':[]})
         with self.assertRaises(PermissionError):self.call(self.idea)
         self.config_path.write_text(json.dumps(self.config));self.broker=self.fresh()
         with self.assertRaises(PermissionError):self.call({**self.idea,'action':'create'})

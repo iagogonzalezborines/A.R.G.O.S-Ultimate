@@ -13,6 +13,19 @@ spec.loader.exec_module(installer)
 
 
 class PilotInstallerTests(unittest.TestCase):
+    def test_general_shell_setting_is_idempotent_and_does_not_touch_worker_or_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);codex=root/'state/codex';codex.mkdir(parents=True)
+            text='web_search="live"\n[mcp_servers.argos-workspace]\ncommand='+json.dumps(str(root/'env/bin/python'))+'\nargs=['+json.dumps(str(root/'checks/workspace_mcp.py'))+']\n'
+            for features in ['', '[features]\napps=false\nshell_tool=true\n']:
+                (codex/'config.toml').write_text(text+features+'[other]\nuntouched=true\n')
+                (codex/'auth.json').write_text('fixture');worker=root/'worker.toml';worker.write_text('shell_tool=true')
+                installer.configure_general_tools(root);first=(codex/'config.toml').read_text();installer.configure_general_tools(root)
+                self.assertEqual(first,(codex/'config.toml').read_text());self.assertFalse(installer.tomllib.loads(first)['features']['shell_tool']);self.assertFalse(installer.tomllib.loads(first)['features']['apps'])
+                self.assertTrue(installer.tomllib.loads(first)['other']['untouched']);self.assertEqual(worker.read_text(),'shell_tool=true');self.assertEqual((codex/'auth.json').read_text(),'fixture')
+            (codex/'config.toml').write_text(text.replace('workspace_mcp.py','other.py'))
+            with self.assertRaises(ValueError):installer.configure_general_tools(root)
+
     def test_legacy_adoption_requires_recorded_source_hash_and_preserves_private_state(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);repo=root/'repo';source=repo/'experiments/hermes-pilot'

@@ -9,11 +9,11 @@ class Displays {
  constructor(screen){this.screen=screen;this.backend=process.env.HYPRLAND_INSTANCE_SIGNATURE?'hyprland':process.env.SWAYSOCK?'sway':process.env.ARGOS_UI_PLATFORM==='x11'||!process.env.WAYLAND_DISPLAY?'x11':'wayland';this.sway=process.env.ARGOS_UI_QA==='1'&&process.env.ARGOS_QA_SWAYMSG?process.env.ARGOS_QA_SWAYMSG:'/usr/bin/swaymsg'}
  async list(){
   let rows;
-  if(this.backend==='hyprland'){const monitors=JSON.parse(await call('/usr/bin/hyprctl',['-j','monitors']));rows=monitors.filter(m=>!m.disabled).map(m=>{let width=m.width,height=m.height;if(m.transform%2)[width,height]=[height,width];return {key:key([m.name,m.make,m.model,m.serial]),name:m.name,label:m.description||m.name,bounds:{x:m.x,y:m.y,width:Math.floor(width/m.scale),height:Math.floor(height/m.scale)},scale:m.scale,rotation:m.transform,workspace:m.activeWorkspace.id,native:m.id}})}
+  if(this.backend==='hyprland'){const monitors=JSON.parse(await call('/usr/bin/hyprctl',['-j','monitors']));this.workspaces=JSON.parse(await call('/usr/bin/hyprctl',['-j','workspaces'])).filter(w=>Number.isSafeInteger(w.id)&&w.id>0).map(w=>({id:w.id,name:w.name,monitor:w.monitor}));rows=monitors.filter(m=>!m.disabled).map(m=>{let width=m.width,height=m.height;if(m.transform%2)[width,height]=[height,width];return {key:key([m.name,m.make,m.model,m.serial]),name:m.name,label:m.description||m.name,bounds:{x:m.x,y:m.y,width:Math.floor(width/m.scale),height:Math.floor(height/m.scale)},scale:m.scale,rotation:m.transform,workspace:m.activeWorkspace.id,native:m.id}})}
   else if(this.backend==='sway'){rows=JSON.parse(await call(this.sway,['-r','-t','get_outputs'])).filter(m=>m.active).map(m=>({key:key([m.name,m.make,m.model,m.serial]),name:m.name,label:m.name,bounds:m.rect,scale:m.scale,rotation:m.transform,native:m.name}))}
   else rows=this.screen.getAllDisplays().map(m=>({key:key([m.label||String(m.id),m.internal]),name:m.label||String(m.id),label:m.label||'Pantalla '+m.id,bounds:m.workArea,scale:m.scaleFactor,rotation:m.rotation,native:m.id}));
   const primary=this.screen.getPrimaryDisplay();rows.sort((a,b)=>a.bounds.x-b.bounds.x||a.bounds.y-b.bounds.y||a.name.localeCompare(b.name));
-  const match=rows.find(m=>m.native===primary.id)||rows.find(m=>m.bounds.x===primary.bounds.x&&m.bounds.y===primary.bounds.y)||rows[0];
+  const match=rows.find(m=>m.bounds.x===primary.bounds.x&&m.bounds.y===primary.bounds.y)||rows.find(m=>m.name===primary.label)||rows[0];
   return rows.map((m,i)=>({...m,ordinal:i+1,primary:m===match,placement:this.backend!=='wayland'}));
  }
  async own(window){
@@ -34,7 +34,7 @@ class Displays {
    if(!/^[-a-zA-Z0-9_]+$/.test(display.name))throw Error('Identidad de salida no admitida');
    const result=JSON.parse(await call(this.sway,['-r',`[con_id=${current.id}] move container to output ${display.name}`]));if(!result.every(r=>r.success))throw Error('Sway rechazó la asignación');
   }else{const b=display.bounds;window.setFullScreen(false);window.setBounds({x:b.x+12,y:b.y+12,width:Math.max(100,b.width-24),height:Math.max(100,b.height-24)})}
-  for(let i=0;i<12;i++){await pause(50);if(this.backend==='x11'){if(this.screen.getDisplayMatching(window.getBounds()).id===display.native)return true}else{const next=await this.own(window);if(this.backend==='hyprland'?next.monitor===display.native:next.output===display.name)return true}}
+  for(let i=0;i<12;i++){await pause(50);if(this.backend==='x11'){if(this.screen.getDisplayMatching(window.getBounds()).id===display.native)return true}else{const next=await this.own(window);if(this.backend==='hyprland'?next.monitor===display.native&&(!display.workspace||next.workspace?.id===display.workspace):next.output===display.name)return true}}
   throw Error('Asignación solicitada pero no verificada; revisa la superficie');
  }
 }

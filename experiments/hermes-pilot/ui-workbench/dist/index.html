@@ -1,15 +1,135 @@
 <!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ARGOS · Workspace</title><link rel="stylesheet" href="/style.css"></head>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <title>ARGOS · Workspace</title>
+ <link rel="stylesheet" href="/style.css">
+</head>
 <body>
 <div id="workspace" data-phase="idle">
- <div class="ambient" aria-hidden="true"></div><div class="grid-floor" aria-hidden="true"></div>
- <header class="app-header"><div class="wordmark"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 31 20 7 33 31 25 25 20 16 15 25Z"/></svg><span>ARGOS</span><i></i><span class="header-small">WORKSPACE / 01</span></div><div class="header-tools"><button id="microphone" aria-label="Silenciar micrófono" title="Preparando micrófono" aria-pressed="false"><svg width="17" height="20" viewBox="0 0 24 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="8" y="2" width="8" height="15" rx="4"/><path d="M4 12v3a8 8 0 0 0 16 0v-3M12 23v4M8 27h8"/></svg></button><button id="voice-output" aria-pressed="true" aria-label="Silenciar voz" title="Silenciar voz"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="voice-waves" d="M16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/><path class="voice-slash" d="m16 9 6 6m0-6-6 6"/></svg></button><button id="arrange" title="Organizar ventanas (Alt+A)" aria-label="Organizar ventanas">▦</button><button id="sound" aria-pressed="false" title="Activar sonidos" aria-label="Activar sonidos">♪</button><button id="fullscreen" title="Pantalla completa" aria-label="Pantalla completa">⛶</button><button id="visual-settings" title="Workspace y pantallas" aria-label="Workspace y pantallas">▤</button><button id="hide-workspace" title="Ocultar workspace" aria-label="Ocultar workspace">−</button><button id="exit" title="Salir de ARGOS" aria-label="Salir de ARGOS">×</button></div></header>
- <main id="desktop" aria-label="Espacio de ventanas ARGOS"></main>
- <section id="core" aria-label="ARGOS"><button id="core-button" aria-label="Controles de ARGOS"><canvas id="orb" width="900" height="900" aria-hidden="true"></canvas><div class="core-brand"><svg viewBox="0 0 100 100" aria-hidden="true"><path d="M14 81 50 15 86 81 65 66 50 39 35 66Z"/></svg><span>ARGOS</span><small id="core-state">PREPARANDO</small></div></button></section>
+ <div class="ambient" aria-hidden="true"></div>
+ <header class="app-header">
+  <div class="wordmark">
+   <svg viewBox="0 0 40 40" aria-hidden="true"><path d="M7 31 20 7 33 31 25 25 20 16 15 25Z"/></svg>
+   <span>ARGOS</span><i aria-hidden="true"></i><span class="header-small">WORKSPACE</span>
+  </div>
+  <div class="header-tools">
+   <span id="runtime-model" data-status="connecting" aria-live="polite">Connecting Codex</span>
+   <div class="header-actions">
+    <button id="microphone" aria-label="Mute microphone" title="Preparing microphone" aria-pressed="false"><svg width="17" height="20" viewBox="0 0 24 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="8" y="2" width="8" height="15" rx="4"/><path d="M4 12v3a8 8 0 0 0 16 0v-3M12 23v4M8 27h8"/></svg></button>
+    <button id="voice-output" aria-pressed="true" aria-label="Mute voice output" title="Mute voice output"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="voice-waves" d="M16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14"/><path class="voice-slash" d="m16 9 6 6m0-6-6 6"/></svg></button>
+    <button id="stop-response" aria-label="Interrupt response" title="Interrupt response (Escape)" hidden>■</button>
+    <button id="sound" aria-pressed="false" title="Enable sound effects" aria-label="Enable sound effects">♪</button>
+    <button id="launcher-toggle" aria-label="Open ARGOS controls" title="ARGOS controls" aria-haspopup="true" aria-controls="core-menu" aria-expanded="false">⊞</button>
+    <button id="arrange" title="Arrange panels (Alt+A)" aria-label="Arrange panels">▦</button>
+    <button id="visual-settings" title="Workspace and displays" aria-label="Workspace and displays">▤</button>
+    <button id="fullscreen" title="Full screen" aria-label="Full screen">⛶</button>
+    <button id="hide-workspace" title="Hide workspace" aria-label="Hide workspace">−</button>
+    <button id="exit" title="Quit ARGOS" aria-label="Quit ARGOS">×</button>
+   </div>
+  </div>
+ </header>
+ <nav id="panel-tabs" class="panel-tabs" aria-label="Workspace tabs">
+  <button id="obsidian-notes" type="button" aria-pressed="false" title="Open the project vault in ARGOS">
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 1.8 15.7 6l1 7.6-7 4.7-5.8-3.1-1.6-6.1zM10 1.8 8 8.5l8.7 5.1M8 8.5l1.7 9.8M2.3 9.1l5.7-.6"/></svg>Obsidian
+  </button>
+  <button id="terminal-tab" type="button" aria-pressed="false" title="See commands and output in ARGOS">
+   <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14v12H3zM6 7l3 3-3 3m5 0h3"/></svg>Terminal
+  </button>
+ </nav>
+ <main id="desktop" aria-label="ARGOS workspace panels"></main>
+ <section class="launcher-column launcher-command" aria-labelledby="launcher-heading">
+  <h1 id="launcher-heading">At your service,<br><em>sir.</em></h1>
+  <form id="launcher-compose">
+   <label for="launcher-request">Ask ARGOS</label>
+   <div class="launcher-input">
+    <textarea id="launcher-request" rows="2" maxlength="12000" placeholder="What are we working on?"></textarea>
+    <button type="submit" class="action-button" aria-label="Send request" disabled>
+     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15V5m-4 4 4-4 4 4"/></svg>
+    </button>
+   </div>
+   <p class="launcher-compose-status" role="status"></p>
+  </form>
+ </section>
+ <section class="launcher-column launcher-projects" aria-labelledby="launcher-project-heading">
+  <div class="launcher-project-heading">
+   <h2 id="launcher-project-heading">Projects</h2>
+   <button id="launcher-all-projects" type="button" aria-label="Open all projects" title="Open all projects" data-shortcut="project">↗</button>
+  </div>
+  <p id="launcher-project-status" role="status">Loading projects…</p>
+  <ul id="launcher-project-list"></ul>
+ </section>
+ <section id="core" aria-label="ARGOS">
+  <button id="core-button" aria-label="ARGOS controls" aria-haspopup="true" aria-expanded="false" aria-controls="core-menu">
+   <canvas id="orb" width="900" height="900" aria-hidden="true"></canvas>
+   <div class="core-brand">
+    <svg viewBox="0 0 100 100" aria-hidden="true"><path d="M14 81 50 15 86 81 65 66 50 39 35 66Z"/></svg>
+    <span>ARGOS</span><small id="core-state">PREPARING</small>
+   </div>
+  </button>
+ </section>
+ <aside id="living-activity" aria-label="ARGOS activity" data-expanded="false">
+  <div class="activity-compact">
+   <button id="activity-toggle" aria-expanded="false" aria-controls="activity-drawer"><i class="activity-glyph" aria-hidden="true"></i><span class="activity-caption">Activity</span><span class="activity-total">00</span><span aria-hidden="true">↗</span></button>
+   <span id="activity-signal" hidden></span>
+  </div>
+  <section id="activity-drawer">
+   <header><h2>Activity</h2><button id="activity-close" aria-label="Close activity">×</button></header>
+   <p id="activity-empty"></p><div id="activity-items"></div>
+  </section>
+ </aside>
+ <aside id="codex-recovery" hidden aria-labelledby="codex-recovery-title">
+  <div aria-live="polite"><strong id="codex-recovery-title">Codex usage limit reached</strong><p id="codex-recovery-text"></p></div>
+  <div class="recovery-actions"><button id="retry-codex">Retry Codex</button><button id="open-chatgpt">Open ChatGPT ↗</button></div>
+ </aside>
  <div id="phase-hint" aria-live="polite"></div>
- <aside id="core-menu" hidden aria-label="Controles de ARGOS"><div class="menu-label">ABRIR EN EL ESPACIO</div><button data-panel="desktop">Control de aplicaciones <span>10</span></button><button data-panel="project">Proyectos <span>08</span></button><button data-panel="conversation">Escribir a ARGOS <span>09</span></button><button data-panel="summary">Resumen <span>01</span></button><button data-panel="sources">Fuentes <span>02</span></button><button data-panel="browser">Navegador <span>03</span></button><button data-panel="files">Archivos <span>04</span></button><button data-panel="storage">Discos y particiones <span>06</span></button><button data-panel="maintenance">Desarrollo y autolog <span>07</span></button><button data-panel="agents">Agentes <span>05</span></button><div class="menu-separator"></div><button id="mute-voice">Silenciar voz <span>♪</span></button><button id="interrupt-voice">Detener respuesta <span>■</span></button><button id="clear-workspace">Cerrar paneles <span>⌫</span></button></aside>
- <div id="subtitle" aria-live="polite"><span class="speech-id">ARGOS</span><span id="subtitle-text">Preparando conversación…</span><div id="speech-wave" aria-hidden="true"></div></div>
- <footer><div><span class="status-dot"></span><span id="workspace-status">ESPACIO EN REPOSO</span><span class="footer-rule"></span><span id="window-count">00 VENTANAS</span></div><div class="footer-right"><span id="elapsed">00:00</span><span class="footer-rule"></span><span id="clock"></span></div></footer>
- <div id="window-dock" aria-label="Ventanas minimizadas"></div><div id="toast" role="status"></div>
+ <aside id="core-menu" hidden aria-label="ARGOS controls">
+  <div class="menu-label">Open a panel</div>
+  <div class="panel-menu-actions">
+   <button data-panel="project">Projects</button>
+   <button data-panel="notes">Persistent notes</button>
+   <button data-panel="conversation">Text conversation</button>
+   <button data-panel="agents">Agents</button>
+   <button data-panel="desktop">Desktop control</button>
+   <button data-panel="browser">Browser</button>
+   <button data-artifact-library>Models and diagrams</button>
+   <button data-panel="files">Files</button>
+   <button data-panel="storage">Storage</button>
+   <button data-panel="maintenance">Development and updates</button>
+   <button data-panel="summary">Summary</button>
+   <button data-panel="sources">Sources</button>
+   <button id="observe-camera" title="Take a photo for Codex to describe">Look through the camera</button>
+  </div>
+  <div class="menu-separator"></div>
+  <label class="visual-quality-label">Reasoning <select id="conversation-mode" aria-label="Model for the next request"><option value="auto" selected>Luna · Auto</option><option value="ultra">Sol 6.2 · Ultra</option><option value="fast">Luna · Fast</option></select></label>
+  <label class="visual-quality-label">Motion <select id="visual-quality" aria-label="Motion quality"><option value="auto">Balanced</option><option value="low">Light</option><option value="quiet">Minimal</option></select></label>
+  <div class="menu-separator"></div>
+  <button id="mute-voice">Mute voice output <span aria-hidden="true">♪</span></button>
+  <button id="interrupt-voice">Interrupt response <span aria-hidden="true">■</span></button>
+  <button id="clear-workspace">Close all panels <span aria-hidden="true">⌫</span></button>
+ </aside>
+ <nav class="workspace-shortcuts" aria-label="Workspace shortcuts">
+  <button data-shortcut="project"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 6h5l1.5 2H17.5v7.5h-15z"/><path d="M2.5 6V4.5H8l1.5 1.5h8v2"/></svg>Projects</button>
+  <button data-shortcut="agents"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="5" r="2.5"/><circle cx="4" cy="14" r="2.5"/><circle cx="16" cy="14" r="2.5"/><path d="M8.5 7.5 5.5 11.5M11.5 7.5l3 4"/></svg>Agents</button>
+  <button data-shortcut="browser"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M3 10h14m-7-7c-4 4-4 10 0 14m0-14c4 4 4 10 0 14"/></svg>Browser</button>
+  <button data-artifact-library><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3l6 3.5v7L10 17l-6-3.5v-7L10 3zM4 6.5l6 3.5 6-3.5M10 10v7"/></svg>Artifacts</button>
+  <button class="action-button" data-shortcut="conversation"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4.5h14v9H8l-3 3v-3H3zM6 8h8M6 10.5h6"/></svg>Write</button>
+ </nav>
+ <dialog id="artifact-library" aria-labelledby="artifact-library-title">
+  <header><h2 id="artifact-library-title">Models and diagrams</h2><button id="artifact-library-close" type="button" aria-label="Close artifact library">×</button></header>
+  <form id="artifact-library-search">
+   <select aria-label="Artifact type"><option value="model">3D models</option><option value="diagram">Diagrams</option></select>
+   <input type="search" maxlength="100" aria-label="Find artifacts" placeholder="Search a project, task or file name">
+   <button class="action-button">Search</button>
+  </form>
+  <p id="artifact-library-status" role="status"></p>
+  <ul id="artifact-library-results"></ul>
+ </dialog>
+ <div id="subtitle" aria-live="polite"><span class="speech-id">ARGOS</span><span id="subtitle-text">Preparing conversation…</span><div id="speech-wave" aria-hidden="true"></div></div>
+ <footer><div><span class="status-dot" aria-hidden="true"></span><span id="workspace-status">WORKSPACE IDLE</span><span class="footer-rule" aria-hidden="true"></span><span id="window-count">00 PANELS</span></div><div class="footer-right"><span id="speech-provider" hidden></span><span id="clock"></span></div></footer>
+ <div id="window-dock" aria-label="Minimized panels"></div><div id="toast" role="status"></div>
 </div>
-<script type="module" src="/app.js"></script></body></html>
+<script type="module" src="/app.js"></script>
+</body>
+</html>

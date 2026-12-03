@@ -4,6 +4,23 @@ from pathlib import Path
 from .machine import USER_HOME
 SOCKET=USER_HOME/'.local/state/argos/firefox.sock'
 PROFILE_BASES=(USER_HOME/'.config/mozilla/firefox',USER_HOME/'.mozilla/firefox')
+def command(text):
+ # Discourse prefixes do not add a second goal. Negation/conditions stay with General.
+ text=re.sub(r'^(?:also[ ,]+)?(?:while you (?:do that|work on that)[ ,]+)?','',text,flags=re.I)
+ text=re.sub(r'^(?:(?:can|could|would) you (?:please )?|please |puedes |podrias |por favor )','',text,flags=re.I)
+ text=re.sub(r'[ ,]+(?:please|por favor)[.!?]*$','',text,flags=re.I).strip()
+ # Complete literal requests only; references and additional goals stay with General.
+ match=re.fullmatch(r'(?:play(?: me)?|pon(?:me)?|reproduce) (.{1,240})',text,re.I)
+ if not match:return None
+ query=match[1].strip(' .!?')
+ query=re.sub(r' (?:through|in|on|using|en|con|usando) (?:(?:my|mi|normal|habitual) )?(?:firefox|youtube)$','',query,flags=re.I)
+ query=re.sub(r'^(?:the song|la cancion|music by|musica de) ','',query,flags=re.I)
+ if re.search(r'\b(?:but|pero|unless|except|without|sin)\b|\b(?:and|y) (?:then|open|close|clear|move|pause|stop|play|luego|despues|abre|cierra|limpia|mueve|pausa|para|pon)\b',query,re.I):return None
+ if re.match(r'(?:it|that|this|something|anything|eso|esa|esta|lo anterior|la anterior|la que|lo que)\b',query,re.I):return None
+ if re.match(r'(?:(?:a|the|un|el|una|la) )?(?:game|juego|chess|ajedrez|video|with|con|devil|abogado|diagrama|diagram|workspace|pantalla|screen|display|ventana|window|modelo|model)\b',query,re.I):return None
+ if query.casefold() in {'it','that','this','music','musica','something','anything','algo','eso','esta','esa','lo anterior','la anterior'} or not query:return None
+ return {'action':'play','query':query}
+
 def installation():
  # Read extension registration only. Never inspect cookies, logins or browser history.
  for base in PROFILE_BASES:
@@ -62,7 +79,7 @@ def play(query):
   result=json.loads(raw)
  except (OSError,ValueError) as error:raise RuntimeError('Firefox media bridge unavailable. Install the Mozilla-signed permanent ARGOS Media Bridge extension and enable it in your normal Firefox.') from error
  if result.get('status')!='playing':
-  messages={'autoplay_blocked':'Firefox blocked autoplay. Allow audio/video autoplay for YouTube.','page_blocked':'YouTube requires attention in Firefox (consent or login).','no_match':'No video title matched the requested artist and song.','timeout':'The video did not confirm playback; do not claim it is playing.','busy':'Firefox is already handling another ARGOS music request.'}
+  messages={'autoplay_blocked':'Firefox blocked autoplay. Allow audio/video autoplay for YouTube.','page_blocked':'YouTube did not complete the request; inspect its tab. This status alone does not establish a permission or login requirement.','search_unavailable':'The extension could not read YouTube search results. No autoplay permission denial was observed.','no_match':'No video title matched the requested artist and song.','timeout':'The video did not confirm playback; do not claim it is playing.','busy':'Firefox is already handling another ARGOS music request.'}
   return {'ok':False,'status':result.get('status','unavailable'),'message':messages.get(result.get('status'),'Firefox did not confirm playback.')}
  if not isinstance(result.get('title'),str) or len(result['title'])>1000 or not re.fullmatch(r'https://www\.youtube\.com/watch\?v=[a-zA-Z0-9_-]{11}',result.get('url','')):raise ValueError('Invalid playback evidence')
  return {'ok':True,'status':'playing','title':result['title'],'url':result['url'],'browser':'Firefox habitual','verification':'requested_video_advancing_and_not_showing_ad_at_check','ad_free_guaranteed':False}
